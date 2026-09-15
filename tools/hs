@@ -1,0 +1,11 @@
+#!/bin/zsh
+# Run Lua inside the live Hammerspoon, reading the code from stdin or $1.
+# Avoids AppleScript quoting entirely by writing to a temp file and dofile()ing.
+# Requires hs.allowAppleScript(true) in init.lua.
+set -e
+TMP="${TMPDIR:-/tmp}/hs-eval-$$.lua"
+if [ -n "$1" ] && [ -f "$1" ]; then cp "$1" "$TMP"; else cat > "$TMP"; fi
+trap 'rm -f "$TMP"' EXIT
+osascript -e "with timeout of 600 seconds
+tell application \"Hammerspoon\" to execute lua code \"return tostring(dofile('$TMP'))\"
+end timeout"

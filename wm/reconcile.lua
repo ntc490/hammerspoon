@@ -1,0 +1,462 @@
+-- The reconciler: the piece that stops the model drifting from reality.
+--
+-- The old config mirrored window state in globals that only its own hotkeys
+-- updated, so Cmd-Tab, Dock clicks and closing windows silently desynced it.
+-- Here the strip owns only ORDER and INTENT; everything else is observed
+-- through one subscribed hs.window.filter and re-established on every event.
+--
+-- Performance rules this file must obey (DESIGN.md §10, all measured):
+--   * hs.window.allWindows/visibleWindows/get are BANNED here. get(id) is 37ms.
+--   * The filter MUST stay subscribed -- unsubscribed getWindows() is 3100ms.
+--   * Hold hs.window userdata; never re-resolve by id.
+--   * Filter construction is 3150ms, so it happens off the config-load path.
+
+local Strip      = require("wm.strip")
+local layout     = require("wm.layout")
+local stash      = require("wm.stash")
+local apply      = require("wm.apply")
+local Membership = require("wm.membership")
+local log        = require("wm.log")
+
+local M = {}
+
+local S = {
+   cfg        = nil,
+   enabled    = false,
+   ready      = false,
+   wf         = nil,
+   members    = nil,
+   strips     = {},  -- screenUUID -> Strip
+   meta       = {},  -- winId -> { origFrame, app, bundleID, screenUUID }
+   floating   = {},  -- winId -> true
+   touched    = {},  -- winId -> abstime ns
+   concealed  = {},  -- winId -> true; our model of what is off stage
+   viewRatio  = {},  -- screenUUID -> number
+   widths     = {},  -- screenUUID -> { fractions }
+   busy       = false,
+   pending    = nil,
+}
+
+M.state = S
+
+local TOUCH_WINDOW_NS = 400e6 -- ignore our own echo events for 400ms
+local COALESCE        = 0.12  -- one reconcile per burst of events
+
+--------------------------------------------------------------------- helpers
+
+local function touch(id) if id then S.touched[id] = hs.timer.absoluteTime() end end
+
+local function recentlyTouched(id)
+   local t = S.touched[id]
+   return t and (hs.timer.absoluteTime() - t) < TOUCH_WINDOW_NS
+end
+
+local function screenUUID(win)
+   local ok, scr = pcall(function() return win:screen() end)
+   if not ok or not scr then return nil end
+   local oku, uuid = pcall(function() return scr:getUUID() end)
+   return oku and uuid or nil
+end
+
+local function screenByUUID(uuid)
+   for _, scr in ipairs(hs.screen.allScreens()) do
+      local ok, u = pcall(function() return scr:getUUID() end)
+      if ok and u == uuid then return scr end
+   end
+   return nil
+end
+
+local function stripFor(uuid, create)
+   if not uuid then return nil end
+   if not S.strips[uuid] and create then S.strips[uuid] = Strip.new(1) end
+   return S.strips[uuid]
+end
+
+local function currentUUID()
+   local w = hs.window.focusedWindow()
+   local u = w and screenUUID(w)
+   if u then return u end
+   local ok, uuid = pcall(function() return hs.screen.mainScreen():getUUID() end)
+   return ok and uuid or nil
+end
+
+function M.activeStrip() return stripFor(currentUUID(), true) end
+function M.activeUUID() return currentUUID() end
+
+local function findEntry(id)
+   for uuid, strip in pairs(S.strips) do
+      local i = strip:indexOf(id)
+      if i then return strip, i, uuid end
+   end
+   return nil
+end
+M.findEntry = findEntry
+
+local function countForApp(bundleID)
+   local n = 0
+   for _, strip in pairs(S.strips) do
+      for _, e in ipairs(strip.entries) do
+         if e.bundleID == bundleID then n = n + 1 end
+      end
+   end
+   return n
+end
+
+local function alert(msg)
+   if S.cfg and S.cfg.alerts then hs.alert.show(msg) end
+end
+M.alert = alert
+
+--------------------------------------------------------------- adopt/release
+
+local function adopt(win, appName, bundleID, atFront)
+   local id = win:id()
+   if not id then return nil end
+   local uuid = screenUUID(win)
+   if not uuid then return nil end
+
+   local okf, frame = pcall(function() return win:frame() end)
+   S.meta[id] = {
+      origFrame  = okf and frame or nil,
+      app        = appName,
+      bundleID   = bundleID,
+      screenUUID = uuid,
+   }
+   S.floating[id] = nil
+
+   local strip = stripFor(uuid, true)
+   local entry = { id = id, win = win, app = appName, bundleID = bundleID }
+   if atFront then
+      strip:insert(entry)
+      strip:promote(id)
+   else
+      strip:append(entry)
+   end
+   log.d("adopted " .. tostring(appName) .. " (" .. tostring(id) .. ")")
+   return entry
+end
+M.adopt = adopt
+
+-- Remove from management and put the window back where it was found.
+local function release(id, restoreFrame)
+   local strip, i = findEntry(id)
+   local entry = strip and strip:get(i)
+   if strip then strip:removeAt(i) end
+   local m = S.meta[id]
+   if entry and entry.win then
+      stash.restore(entry.win)
+      if restoreFrame and m and m.origFrame then
+         pcall(function() entry.win:setFrame(m.origFrame, 0) end)
+      end
+      touch(id)
+   end
+   S.meta[id] = nil
+   return entry
+end
+M.release = release
+
+------------------------------------------------------------------ the stage
+
+-- Place the strip's visible entries into their column rects and stash the rest.
+local function applyStrip(uuid, strip, focusActive)
+   if strip:isEmpty() then return end
+   local scr = screenByUUID(uuid)
+   if not scr then return end
+
+   local sc = require("wm.config").forScreen(S.cfg, uuid)
+   local ratio = S.viewRatio[uuid] or sc.viewRatio
+   local rects = layout.columns(scr:frame(), {
+      cols         = strip.cols,
+      viewRatio    = ratio,
+      widths       = S.widths[uuid],
+      outerPadding = S.cfg.outerPadding,
+      innerPadding = S.cfg.innerPadding,
+   })
+
+   local visSlot = {}
+   for slot, idx in ipairs(strip:visibleIndices()) do visSlot[idx] = slot end
+
+   -- Build the whole pass, then hand it to the backend in one go. The hide
+   -- backend needs app-level knowledge (you cannot hide an app that still has
+   -- a window on stage), which a per-window interface cannot express.
+   local plan = { stage = {}, conceal = {} }
+   if stash.concealNeedsRect() then
+      plan.concealRect = rects[math.min(strip.active, #rects)] or rects[1]
+   end
+
+   for i = 1, strip:count() do
+      local e = strip:get(i)
+      local slot = visSlot[i]
+      local item = {
+         win          = e.win,
+         id           = e.id,
+         bundleID     = e.bundleID,
+         cellSnapping = S.cfg.cellSnappingApps[e.bundleID or ""] or false,
+      }
+      if slot then
+         item.rect = rects[slot] or rects[#rects]
+         plan.stage[#plan.stage + 1] = item
+         S.concealed[e.id] = nil
+      else
+         plan.conceal[#plan.conceal + 1] = item
+         S.concealed[e.id] = true
+      end
+   end
+
+   -- Apps with a floating (deliberately unmanaged) window must never be hidden
+   -- wholesale -- see stash.backends.hide.
+   local protectedApps = {}
+   for id in pairs(S.floating) do
+      local m = S.meta[id]
+      if m and m.bundleID then
+         protectedApps[m.bundleID] = true
+      else
+         local w = S.wfIndex and S.wfIndex[id]
+         if w then
+            local ok, b = pcall(function() return w:application():bundleID() end)
+            if ok and b then protectedApps[b] = true end
+         end
+      end
+   end
+
+   pcall(function()
+      stash.apply(plan, {
+         touch          = touch,
+         tolerance      = S.cfg.frameTolerance,
+         protectedApps  = protectedApps,
+      })
+   end)
+
+   if focusActive then
+      local e = strip:activeEntry()
+      if e and e.win then
+         S.focusTimer = hs.timer.doAfter(apply.UNSTASH_DELAY, function()
+            pcall(function() e.win:focus() end)
+            touch(e.id)
+         end)
+      end
+   end
+end
+M.applyStrip = applyStrip
+
+---------------------------------------------------------------- reconcile
+
+-- Full pass. Measured at ~4ms for 8 windows on held userdata, comfortably
+-- inside the 50ms budget, so the dirty-set optimisation in the design is not
+-- needed yet -- simpler code wins until the numbers say otherwise.
+local function reconcile(reason, focusActive)
+   if not S.enabled or not S.ready or S.busy then return end
+   S.busy = true
+
+   local okAll, err = pcall(function()
+      local wins = S.wf:getWindows() -- cached: ~1.8ms
+      local live = {}
+      for _, w in ipairs(wins) do
+         local id = w:id()
+         if id then live[id] = w end
+      end
+      S.wfIndex = live
+
+      -- 1. drop entries whose windows are gone
+      for uuid, strip in pairs(S.strips) do
+         for i = strip:count(), 1, -1 do
+            local e = strip:get(i)
+            if not live[e.id] then
+               strip:removeAt(i)
+               S.meta[e.id] = nil
+               log.d("dropped dead window " .. tostring(e.app))
+            else
+               e.win = live[e.id] -- refresh userdata, never re-resolve by id
+            end
+         end
+         if strip:isEmpty() then S.strips[uuid] = nil end
+      end
+
+      -- 2. classify anything new
+      for id, w in pairs(live) do
+         if not findEntry(id) and not S.floating[id] then
+            local cls, appName, bundleID = S.members:classify(w)
+            if cls == Membership.MANAGED then
+               if S.cfg.maxPerApp > 0 and countForApp(bundleID) >= S.cfg.maxPerApp then
+                  S.floating[id] = true
+                  log.d("floating extra window of " .. tostring(appName) .. " (maxPerApp)")
+               else
+                  adopt(w, appName, bundleID, false)
+               end
+            elseif cls == Membership.FLOATING then
+               S.floating[id] = true
+               if not S.meta[id] then
+                  S.meta[id] = { app = appName, bundleID = bundleID }
+               end
+            end
+         end
+      end
+
+      -- 3. put the stage in order
+      if not S.suspendApply then
+         for uuid, strip in pairs(S.strips) do
+            applyStrip(uuid, strip, focusActive)
+         end
+      end
+   end)
+
+   S.busy = false
+   if not okAll then log.e("reconcile(" .. tostring(reason) .. ") failed: " .. tostring(err)) end
+end
+M.reconcile = reconcile
+
+local function scheduleReconcile(reason)
+   if S.pending then S.pending:stop() end
+   S.pending = hs.timer.doAfter(COALESCE, function()
+      S.pending = nil
+      reconcile(reason, false)
+   end)
+end
+M.scheduleReconcile = scheduleReconcile
+
+------------------------------------------------------------------- events
+
+local function onEvent(win, appName, event)
+   if not S.enabled or not S.ready then return end
+   local ok, id = pcall(function() return win and win:id() end)
+   if not ok then return end
+
+   -- our own doing; ignore the echo rather than treating it as user input
+   if id and recentlyTouched(id) then return end
+
+   if event == hs.window.filter.windowFocused and id then
+      local strip, i = findEntry(id)
+      if strip then
+         -- A managed window the user reached by Cmd-Tab or a Dock click:
+         -- promote it into the active column instead of fighting them.
+         if not strip:isVisible(i) then
+            strip:promote(id)
+            log.d("promoted externally-focused " .. tostring(appName))
+         else
+            for slot, idx in ipairs(strip:visibleIndices()) do
+               if idx == i then strip.active = slot break end
+            end
+         end
+      end
+      -- a floating window taking focus is deliberately left alone
+   end
+
+   scheduleReconcile(event)
+end
+
+------------------------------------------------------------------ lifecycle
+
+function M.start(cfg, onReady)
+   S.cfg = cfg
+   S.members = Membership.new(cfg)
+   stash.use(cfg.stashBackend)
+   log.setLevel(cfg.logLevel)
+   log.budgetMs = cfg.budgetMs
+
+   -- Filter construction costs ~3.15s. Off the load path, or every hyper-R
+   -- reload freezes Hammerspoon for three seconds.
+   -- The timer MUST be retained: an unreferenced hs.timer is garbage collected
+   -- before it fires, and the inventory silently never gets built.
+   S.startTimer = hs.timer.doAfter(0.5, function()
+      local t0 = hs.timer.absoluteTime()
+
+      -- setDefaultFilter{} and NOT {visible=true}: stashed windows are
+      -- minimized, and a visible-only filter drops them, losing the rotation.
+      S.wf = hs.window.filter.new(false):setDefaultFilter({})
+      for name in pairs(cfg.ignoreApps) do S.wf:rejectApp(name) end
+
+      -- Subscribing is what turns on the incremental cache. Without it every
+      -- getWindows() re-scans and costs 3100ms.
+      -- Deliberately narrow. Every subscribed event type costs main-thread work
+      -- inside the filter when it fires, and our own minimize/unminimize
+      -- generate bursts of them. windowVisible/windowNotVisible are redundant
+      -- with windowMinimized/windowUnminimized for our purposes and double the
+      -- per-rotation event load.
+      S.wf:subscribe({
+         hs.window.filter.windowCreated,
+         hs.window.filter.windowDestroyed,
+         hs.window.filter.windowMinimized,
+         hs.window.filter.windowUnminimized,
+         hs.window.filter.windowFocused,
+      }, onEvent)
+
+      S.ready = true
+      local ms = (hs.timer.absoluteTime() - t0) / 1e6
+      log.i(string.format("window inventory ready in %.0fms", ms))
+      if onReady then onReady(ms) end
+   end)
+
+   S.screenWatcher = hs.screen.watcher.newWithActiveScreen(function()
+      log.i("screen layout changed")
+      S.strips = {}
+      scheduleReconcile("screenChange")
+   end)
+   S.screenWatcher:start()
+end
+
+function M.isReady() return S.ready end
+function M.isEnabled() return S.enabled end
+
+function M.enable(cols)
+   if not S.ready then
+      alert("wm: still starting up")
+      return false
+   end
+   S.enabled = true
+   local focused = hs.window.focusedWindow()
+
+   -- Build the strips without touching any window yet, so the focused window
+   -- can be promoted before anything is placed. One pass, not two.
+   S.suspendApply = true
+   reconcile("enable:scan", false)
+   S.suspendApply = false
+
+   if cols then
+      for _, st in pairs(S.strips) do st:setCols(cols) end
+   end
+   if focused and focused:id() then
+      local st = select(1, findEntry(focused:id()))
+      if st then st:promote(focused:id()) end
+   end
+
+   for uuid, st in pairs(S.strips) do applyStrip(uuid, st, true) end
+   return true
+end
+
+function M.disable()
+   S.enabled = false
+   if S.pending then S.pending:stop(); S.pending = nil end
+   local focused = hs.window.focusedWindow()
+
+   for uuid, strip in pairs(S.strips) do
+      for _, e in ipairs(strip.entries) do
+         local m = S.meta[e.id]
+         stash.restore(e.win)
+         if m and m.origFrame then
+            local win, frame = e.win, m.origFrame
+            S.restoreTimers = S.restoreTimers or {}
+            S.restoreTimers[#S.restoreTimers + 1] = hs.timer.doAfter(
+               apply.UNSTASH_DELAY, function()
+                  pcall(function() win:setFrame(frame, 0) end)
+               end)
+         end
+         touch(e.id)
+      end
+   end
+   -- membership survives the toggle; only the layout is undone
+   if focused then
+      S.refocusTimer = hs.timer.doAfter(apply.UNSTASH_DELAY * 2, function()
+         pcall(function() focused:focus() end)
+      end)
+   end
+end
+
+function M.members() return S.members end
+function M.cfg() return S.cfg end
+function M.touch(id) touch(id) end
+function M.floatingIds() return S.floating end
+function M.setFloating(id, v) S.floating[id] = v end
+function M.strips() return S.strips end
+function M.meta() return S.meta end
+
+return M
