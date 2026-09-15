@@ -131,6 +131,12 @@ end
 function M:rotateActiveSlot(dir)
    local n = #self.entries
    if n <= self.cols then return false end -- nothing off stage to rotate in
+
+   -- With a single column there is no "other column" to pin, so rotating is
+   -- just scrolling -- and doing it by reordering would churn strip positions
+   -- for no visible benefit, shifting what hyper-tab and moveActive refer to.
+   if self.cols <= 1 then return self:scroll(dir) end
+
    local a = self:activeIndex()
    if not a then return false end
 

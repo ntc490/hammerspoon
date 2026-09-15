@@ -1,10 +1,10 @@
 # HOWTO
 
-`hyper` = ⌘⇧⌥⌃ · `alt` = ⌘⌥⌃
+`hyper` = ⌃⌥⌘ · `shyper` = hyper + shift
 
 ## Start
 
-`alt-r` reloads. The window inventory takes ~3s to build; management stays
+`shyper-r` reloads. The window inventory takes ~3s to build; management stays
 **off** until you press `hyper-1`. Nothing moves before that.
 
 ## The loop
@@ -14,12 +14,11 @@
 | `hyper-1` | one window on stage |
 | `hyper-2` | two, side by side |
 | `hyper-j` / `hyper-k` | **cycle the active column only** — the other stays put |
-| `hyper-n` / `hyper-p` | slide both columns along the strip |
-| `hyper-h` / `hyper-l` | focus left / right column (scrolls at the edge) |
+| `hyper-h` / `hyper-l` | previous / next window (in 2-col: move between columns, scrolling at the edge) |
 | `hyper-tab` | jump to any window |
 | `hyper-0` | off — everything back where it was |
 
-`alt-i` `alt-f` `alt-t` `alt-o` → kitty, Firefox, Teams, Obsidian. Press again
+`hyper-i` `hyper-f` `hyper-t` `hyper-o` → kitty, Firefox, Teams, Obsidian. Press again
 to cycle that app's windows. An app not yet in the strip joins it.
 
 ⌘-Tab works. Tabbing to a concealed window promotes it; tabbing to a floating
@@ -35,8 +34,8 @@ moved, never rotated. That's why Activity Monitor stays out of your cycle.
 | `hyper-a` | add this window |
 | `hyper-x` | drop this window |
 | `hyper-space` | float / unfloat |
-| `alt-a` | adopt everything visible (the old snapshot, on demand) |
-| `alt-x` | clear membership |
+| `shyper-a` | adopt everything visible (the old snapshot, on demand) |
+| `shyper-x` | clear membership |
 
 Membership survives `hyper-0`, so toggling off and back on returns you to the
 same working set.
@@ -48,7 +47,7 @@ same working set.
 | `hyper-r` | cycle width presets (wraps) |
 | `hyper-,` / `hyper-.` | shrink / grow the managed region |
 | `hyper-/` | reset |
-| `hyper-f` | maximize the focused column, and back |
+| `hyper-m` | maximize the focused column, and back |
 
 Presets are per-screen. The BenQ starts at 66% of the panel; the default screen
 starts at 100%.
@@ -58,7 +57,7 @@ starts at 100%.
 - `hyper-d` — dumps strip, frames, membership and per-verb latency to the
   Hammerspoon console. Start here.
 - `hyper-0` then `hyper-1` — rebuilds the stage from live state.
-- `alt-r` — reload.
+- `shyper-r` — reload.
 - Console warns `verb X took Nms (budget 50ms)` and names any slow app.
 
 ## Config

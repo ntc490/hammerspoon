@@ -37,7 +37,8 @@ never end up in your cycle, and you never have to prune them out.
 
 ## Key bindings
 
-`hyper` = ⌘⇧⌥⌃ (window management). `alt` = ⌘⌥⌃ (apps, variants, reload).
+`hyper` = ⌃⌥⌘ (window management and app jumps).
+`shyper` = hyper + shift (variants, display, reload).
 
 ### Modes
 | Key | Action |
@@ -49,10 +50,9 @@ never end up in your cycle, and you never have to prune them out.
 ### Moving around
 | Key | Action |
 |---|---|
-| hyper-h / hyper-l | focus the column left / right (scrolls at the edge) |
+| hyper-h / hyper-l | previous / next window; in two-column mode moves focus between columns and scrolls at the edge |
 | **hyper-j / hyper-k** | **cycle the active column only — the other column stays put** |
-| hyper-n / hyper-p | slide the whole viewport along the strip |
-| alt-h / alt-l | move the focused window along the strip (reorder) |
+| shyper-h / shyper-l | move the focused window along the strip (reorder) |
 | hyper-tab | jump to any window in the strip |
 
 ### Sizing
@@ -61,23 +61,23 @@ never end up in your cycle, and you never have to prune them out.
 | hyper-r | cycle width presets (like niri's hyper-r) |
 | hyper-, / hyper-. | shrink / grow the managed region |
 | hyper-/ | reset width |
-| hyper-f | maximize the focused column, and back |
+| hyper-m | maximize the focused column, and back |
 
 ### Membership
 | Key | Action |
 |---|---|
 | hyper-a | add the focused window to the strip |
-| alt-a | adopt every visible window (the old snapshot, on demand) |
+| shyper-a | adopt every visible window (the old snapshot, on demand) |
 | hyper-x | remove the focused window from the strip |
-| alt-x | clear strip membership entirely |
+| shyper-x | clear strip membership entirely |
 | hyper-space | toggle floating (on screen, out of rotation) |
 
 ### Apps and misc
 | Key | Action |
 |---|---|
-| alt-i / alt-f / alt-t / alt-o | kitty / Firefox / Teams / Obsidian |
-| alt-p | rotate display portrait / landscape |
-| alt-r | reload Hammerspoon |
+| hyper-i / hyper-f / hyper-t / hyper-o | kitty / Firefox / Teams / Obsidian |
+| shyper-p | rotate display portrait / landscape |
+| shyper-r | reload Hammerspoon |
 | hyper-d | dump state + latency stats to the console |
 
 Pressing an app key for something not in the strip adds it and brings it to the

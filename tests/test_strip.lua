@@ -114,6 +114,25 @@ T.test("never pulls in a window already on stage", function()
    T.eq(st[1], "c")
 end)
 
+T.test("cols=1: rotating does NOT reorder the strip", function()
+   -- With one column there is no column to pin, so rotate == scroll. Reordering
+   -- here would shift the positions hyper-tab and moveActive refer to.
+   local s = mk({ "a", "b", "c", "d" }, 1)
+   s:rotateActiveSlot(1)
+   T.list(stage(s), { "b" })
+   T.list(order(s), { "a", "b", "c", "d" }, "strip order must be untouched")
+   s:rotateActiveSlot(1)
+   T.list(stage(s), { "c" })
+   T.list(order(s), { "a", "b", "c", "d" })
+end)
+
+T.test("cols=1: rotate and scroll agree", function()
+   local a, b = mk({ "a", "b", "c", "d" }, 1), mk({ "a", "b", "c", "d" }, 1)
+   for _ = 1, 3 do a:rotateActiveSlot(1); b:scroll(1) end
+   T.list(stage(a), stage(b))
+   T.list(order(a), order(b))
+end)
+
 T.test("no-op when everything is already on stage", function()
    local s = mk({ "a", "b" }, 2)
    T.eq(s:rotateActiveSlot(1), false)

@@ -129,9 +129,12 @@ Two distinct motions, two distinct keys:
 - **Cycle the active column** (`hyper-j` / `hyper-k`): the focused column swaps
   its occupant with the next/previous stashed window in the strip. The other
   column doesn't move. This is the one you described.
-- **Scroll the viewport** (`hyper-n` / `hyper-shift-n`): the whole 2-wide window
-  slides one position along the strip — the left window falls off, the right
-  shifts left, a new one arrives. This is niri's `focus-column-right`.
+- **Scroll the viewport** (`hyper-h` / `hyper-l` past the edge): the whole
+  2-wide window slides one position along the strip — the left window falls off,
+  the right shifts left, a new one arrives. This is niri's `focus-column-right`.
+  It shares the `h`/`l` keys rather than having its own pair: with one column
+  every navigation motion collapses to "next window", so separate scroll keys
+  were six keys doing one job. `wm.scroll()` remains in the API, unbound.
 
 Plus **pinning** (`hyper-.`): mark a column pinned and viewport scrolling skips
 over it, so you can keep a reference doc on the right while everything rotates
@@ -340,9 +343,10 @@ it is the kind of thing that breaks when a display is rotated or scaled.)
 
 ## 8. Proposed keymap
 
-Two tiers, so your app-jump muscle memory survives:
+Two tiers. `hyper` is **⌃⌥⌘**; adding shift gives the variant tier. App jumps
+stay exactly where the original config had them, so that muscle memory survives.
 
-**Tier A — `hyper` (⌘⌥⌃⇧): window management verbs**
+**Tier A — `hyper` (⌃⌥⌘): window management verbs and app jumps**
 
 | Key | Action |
 |---|---|
@@ -351,10 +355,9 @@ Two tiers, so your app-jump muscle memory survives:
 | `h` / `l` | move focus to the column left / right; at the edge, scroll the viewport |
 | `⇧h` / `⇧l` | move the focused window left / right *within the strip* (reorder) |
 | `j` / `k` | cycle the **active column** to the next / previous stashed window |
-| `n` / `⇧n` | scroll the **viewport** forward / back along the strip |
 | `r` / `⇧r` | cycle focused column width preset forward / back |
 | `,` / `.` | shrink / grow the **view rect** (the ultrawide centering); `⇧,`/`⇧.` reset |
-| `f` | maximize the focused column to the full view rect (toggle) |
+| `m` | maximize the focused column to the full view rect (toggle) — `m`, so `f` stays Firefox |
 | `space` | toggle floating (unmanaged) for the focused window |
 | `a` / `⇧a` | add focused window to the strip / adopt **all** visible windows (§4) |
 | `x` / `⇧x` | remove focused window from the strip / clear strip membership entirely |
@@ -362,15 +365,19 @@ Two tiers, so your app-jump muscle memory survives:
 | `d` | dump state to console (ring, viewport, frames, screen classification) |
 | `p` | portrait / landscape rotate (unchanged) |
 
-**Tier B — `⌘⌥⌃` (no shift): app jumps, unchanged**
+**Tier B — `shyper` (⌃⌥⌘⇧): variants, display, reload**
 
-`i` kitty, `f` firefox, `t` teams, plus whatever you add. New behavior: if the
+`h`/`l` reorder the strip, `a` adopts every visible window, `x` clears
+membership, `p` rotates the display, `r` reloads — which puts reload back on
+⌃⌥⌘⇧-R exactly where the original config had it.
+
+**App jumps live on tier A**: `i` kitty, `f` firefox, `t` teams, `o` obsidian. New behavior: if the
 app has a window in the strip, scroll/swap it into the active column; if not,
 launch it and adopt it into the active column. Repeated presses cycle through
 that app's windows.
 
-`⌘⌥⌃-r` becomes Hammerspoon reload (it has to move off `hyper-r`, which now
-matches your niri width key).
+`hyper-r` is the width preset, matching your niri key; reload moves to
+`shyper-r`.
 
 Optional: `hyper-w` enters an `hs.hotkey.modal` where bare `h/j/k/l/r/n` work
 until `esc` — better for repeated resize nudges than holding four modifiers.
