@@ -258,24 +258,38 @@ M.clearStrip = log.verb("clearStrip", function()
    R.alert("Strip cleared")
 end)
 
--- hyper-space: keep it on screen but out of the rotation.
+-- hyper-u: pop the focused window out of the rotation (or put it back).
+--
+-- When popping out, the window must stay on top and keep focus: otherwise the
+-- strip immediately promotes the next window over the top of it and you have to
+-- dig the thing back out before you can move it anywhere.
 M.toggleFloat = log.verb("toggleFloat", function()
    local win = hs.window.focusedWindow()
    if not win then return end
    local id = win:id()
+
    if R.findEntry(id) then
       R.members():exclude(win)
       R.release(id, false)
       R.setFloating(id, true)
-      R.alert("Floating")
+      -- Re-lay the strip WITHOUT focusing it, then put the popped-out window
+      -- back on top and keep the keyboard there, ready to be dragged.
+      withStrip(function(strip, uuid) refresh(strip, uuid, false) end)
+      pcall(function() win:raise() end)
+      pcall(function() win:focus() end)
+      R.touch(id)
+      R.alert("Popped out - drag it where you like")
    else
       R.members():include(win, false)
       R.setFloating(id, nil)
       local name, bundleID = R.members():appName(win)
-      R.adopt(win, name, bundleID, true)
-      R.alert("Managed")
+      if not R.findEntry(id) then R.adopt(win, name, bundleID, true) end
+      withStrip(function(strip, uuid)
+         strip:promote(id)
+         refresh(strip, uuid, true)
+      end)
+      R.alert("Back in rotation")
    end
-   withStrip(function(strip, uuid) refresh(strip, uuid, true) end)
 end)
 
 ------------------------------------------------------------------ app keys

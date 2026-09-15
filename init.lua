@@ -100,7 +100,7 @@ bind(hyper,  "A",     function() wm.addWindow() end)       -- add focused window
 bind(shyper, "A",     function() wm.adoptAllVisible() end) -- the old snapshot, on demand
 bind(hyper,  "X",     function() wm.removeWindow() end)    -- drop from rotation
 bind(shyper, "X",     function() wm.clearStrip() end)      -- start membership over
-bind(hyper,  "space", function() wm.toggleFloat() end)
+bind(hyper,  "U",     function() wm.toggleFloat() end)     -- Unmanage / park it
 bind(hyper,  "tab",   function() wm.chooser() end)
 bind(hyper,  "D",     function() wm.dump() end)
 

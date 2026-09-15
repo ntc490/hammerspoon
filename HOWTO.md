@@ -31,7 +31,7 @@ moved, never rotated. That's why Activity Monitor stays out of your cycle.
 
 | | |
 |---|---|
-| `hyper-space` | **pop this window out of rotation / put it back** |
+| `hyper-u` | **pop this window out of rotation / put it back** (U for unmanage) |
 | `hyper-a` | add this window |
 | `hyper-x` | drop this window (one-way; same as floating it) |
 | `shyper-a` | adopt everything visible (the old snapshot, on demand) |
@@ -42,9 +42,10 @@ same working set.
 
 ### Parking a window in a corner
 
-Focus it, press `hyper-space`, then drag and resize it wherever you like. A
+Focus it, press `hyper-u`, then drag and resize it wherever you like. It stays
+on top and keeps focus when it pops out, so you can grab it straight away. A
 floating window is never moved, resized, concealed or rotated — it just stays
-there. `hyper-space` again puts it back in rotation.
+there. `hyper-u` again puts it back in rotation.
 
 This survives a config reload (the exclusion is remembered by window), but not
 the app quitting — a new window is a new window. For something you *always*
@@ -91,6 +92,13 @@ All in `init.lua`:
     ~290ms.
   - `"stack"` — fastest, but concealed windows sit behind the stage window and
     **show through transparency**. Only if all your windows are opaque.
+
+## Dock
+
+The manager sizes windows to `screen:frame()`, which excludes whatever the Dock
+reserves. With the Dock pinned visible that is ~85px off the bottom of every
+window, so it is set to auto-hide (`defaults write com.apple.dock autohide
+-bool true`). Turn it back with `-bool false` and `killall Dock`.
 
 ## Dev
 

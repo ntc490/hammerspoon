@@ -219,6 +219,16 @@ local function applyStrip(uuid, strip, focusActive)
       end
    end
 
+   -- Only settle z-order when the stage actually changed. Raising on every
+   -- reconcile would shove a floating window back underneath each time one
+   -- fires, which is what made a popped-out window impossible to grab.
+   local key = tostring(strip.activeSlot)
+   for _, e in ipairs(plan.stage) do key = key .. ":" .. tostring(e.id) end
+   key = key .. "/" .. tostring(strip.active)
+   local stageChanged = (S.lastStageKey ~= key)
+   S.lastStageKey = key
+   plan.skipRaise = not stageChanged
+
    pcall(function()
       stash.apply(plan, {
          touch          = touch,

@@ -10,7 +10,7 @@ M.defaults = {
 
    -- Apps that never join the rotation at all -- left exactly where you put
    -- them, never moved, never concealed. Use for something you always want
-   -- parked in a corner. (hyper-space does the same thing per-window, on the
+   -- parked in a corner. (hyper-u does the same thing per-window, on the
    -- fly, and now persists across reloads.)
    alwaysFloat = {},
 

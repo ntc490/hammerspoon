@@ -61,6 +61,7 @@ end
 -- Raise stage windows so the focused one ends on top, settling z-order once
 -- instead of raising in slot order and then re-raising on focus.
 local function raiseInOrder(plan, ctx)
+   if plan.skipRaise then return end
    local active = plan.activeSlot or 1
    for i, e in ipairs(plan.stage) do
       if i ~= active then

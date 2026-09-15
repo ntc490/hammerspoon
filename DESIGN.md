@@ -75,7 +75,7 @@ back to the stash*. Which is exactly what you wanted the hotkey to do anyway.
 | A **floating** window takes focus (⌘-Tab to Activity Monitor) | Do nothing. It comes forward over the stage; the stage is not rearranged and nothing is stashed. |
 | An on-stage window gets minimized externally | Stash it in the model too; pull the next ring entry into the column. |
 | More than `cols` windows on stage | Keep the `cols` most recently focused; stash the rest. |
-| An on-stage window is moved/resized by hand | Mark it floating and stop managing it (undo with hyper-Space). Prevents fighting the user. |
+| An on-stage window is moved/resized by hand | Mark it floating and stop managing it (undo with hyper-u). Prevents fighting the user. |
 | Screen layout changed | Rebuild per-screen workspaces; re-home windows to the screen they're actually on; recompute all frames. |
 
 Three implementation details that make this robust:
@@ -211,7 +211,7 @@ The roster is the default, not a cage. Four gestures override it:
 |---|---|
 | `hyper-a` | add the focused window to the strip, roster or not — for today's odd app |
 | `hyper-x` | remove the focused window from the strip; it floats where it stands |
-| `hyper-space` | toggle floating for a managed window (keeps it on screen, out of rotation) |
+| `hyper-u` | toggle floating for a managed window (keeps it on screen, out of rotation) |
 | `hyper-⇧a` | **adopt every visible window** into the strip — your old behavior, on demand |
 
 That last one is deliberate. You said you don't love the snapshot methodology,
@@ -391,7 +391,7 @@ stay exactly where the original config had them, so that muscle memory survives.
 | `r` / `⇧r` | cycle focused column width preset forward / back |
 | `,` / `.` | shrink / grow the **view rect** (the ultrawide centering); `⇧,`/`⇧.` reset |
 | `m` | maximize the focused column to the full view rect (toggle) — `m`, so `f` stays Firefox |
-| `space` | toggle floating (unmanaged) for the focused window |
+| `u` | pop the focused window out of the rotation, or put it back. It stays raised and focused so it can be dragged immediately |
 | `a` / `⇧a` | add focused window to the strip / adopt **all** visible windows (§4) |
 | `x` / `⇧x` | remove focused window from the strip / clear strip membership entirely |
 | `tab` | `hs.chooser` over the strip — fuzzy jump to any window |
