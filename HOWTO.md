@@ -31,14 +31,27 @@ moved, never rotated. That's why Activity Monitor stays out of your cycle.
 
 | | |
 |---|---|
+| `hyper-space` | **pop this window out of rotation / put it back** |
 | `hyper-a` | add this window |
-| `hyper-x` | drop this window |
-| `hyper-space` | float / unfloat |
+| `hyper-x` | drop this window (one-way; same as floating it) |
 | `shyper-a` | adopt everything visible (the old snapshot, on demand) |
 | `shyper-x` | clear membership |
 
 Membership survives `hyper-0`, so toggling off and back on returns you to the
 same working set.
+
+### Parking a window in a corner
+
+Focus it, press `hyper-space`, then drag and resize it wherever you like. A
+floating window is never moved, resized, concealed or rotated — it just stays
+there. `hyper-space` again puts it back in rotation.
+
+This survives a config reload (the exclusion is remembered by window), but not
+the app quitting — a new window is a new window. For something you *always*
+want parked, put its bundle ID in `alwaysFloat` in `init.lua` instead.
+
+Note that pop-out dialogs (a Teams chat window, say) are `AXDialog` and are
+ignored entirely — they already float and never join the rotation.
 
 ## Size
 
@@ -67,7 +80,10 @@ All in `init.lua`:
 - `roster` — bundle IDs in the rotation. `hyper-d` prints bundle IDs.
 - `screens` — per-display `viewRatio` and presets, keyed by UUID (`hyper-d`
   prints it).
-- `maxPerApp` — default 3; extra windows of one app float.
+- `maxPerApp` — default 3; extra windows of one app float. Note that with N
+  windows of one app in the strip, N-1 sit minimized in the Dock (hiding is
+  per-app, so siblings of an on-stage window must be minimized). Set it to 1 if
+  you would rather have no Dock entries.
 - `stashBackend` — how concealed windows disappear:
   - `"hide"` (default) — app-level hide. Nothing renders behind the stage
     window, so a transparent terminal shows the wallpaper. ~37ms typical.

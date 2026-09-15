@@ -30,23 +30,48 @@ local function frameIfNeeded(e, rect, ctx)
    end
 end
 
-local function unminimizeIfNeeded(e, ctx)
-   local mini = false
-   pcall(function() mini = e.win:isMinimized() end)
-   if mini then
-      pcall(function() e.win:unminimize() end)
-      ctx.touch(e.id)
-      return true
-   end
-   return false
-end
-
 local function minimizeIfNeeded(e, ctx)
    local mini = false
    pcall(function() mini = e.win:isMinimized() end)
    if not mini then
       pcall(function() e.win:minimize() end)
       ctx.touch(e.id)
+   end
+end
+
+-- Bring a window on stage without the visible two-step.
+--
+-- Order matters: setFrame WORKS on a minimized window and survives the restore
+-- (verified), so the window is sized while still concealed and reappears
+-- already correct. Framing after unminimize instead makes it pop up at its old
+-- size and snap a moment later -- the jumping you see.
+local function revealFramed(e, ctx)
+   frameIfNeeded(e, e.rect, ctx)
+   local mini = false
+   pcall(function() mini = e.win:isMinimized() end)
+   if mini then
+      pcall(function() e.win:unminimize() end)
+      ctx.touch(e.id)
+      -- some apps ignore a frame set while minimized; correct it now that it is
+      -- visible, but only if it actually landed wrong
+      frameIfNeeded(e, e.rect, ctx)
+   end
+end
+
+-- Raise stage windows so the focused one ends on top, settling z-order once
+-- instead of raising in slot order and then re-raising on focus.
+local function raiseInOrder(plan, ctx)
+   local active = plan.activeSlot or 1
+   for i, e in ipairs(plan.stage) do
+      if i ~= active then
+         pcall(function() e.win:raise() end)
+         ctx.touch(e.id)
+      end
+   end
+   local a = plan.stage[active]
+   if a then
+      pcall(function() a.win:raise() end)
+      ctx.touch(a.id)
    end
 end
 
@@ -65,36 +90,22 @@ M.backends.hide = {
    apply = function(plan, ctx)
       -- Apps we must NOT hide: app:hide() hides every window of an app, so an
       -- app is off limits if it still has a window on stage OR has a floating
-      -- window the user deliberately kept out of the rotation. Hiding those
-      -- would make a window vanish that the user never asked us to touch.
+      -- window the user deliberately kept out of the rotation.
       local protected = {}
       for _, e in ipairs(plan.stage) do
          if e.bundleID then protected[e.bundleID] = true end
       end
       for b in pairs(ctx.protectedApps or {}) do protected[b] = true end
-      local stageApps = protected
 
-      -- Conceal first, so that unhiding an app below cannot reveal siblings we
-      -- were about to hide.
-      local hidden = {}
+      -- 1. Conceal siblings of on-stage apps FIRST, while their app may still
+      --    be hidden. minimize works on a hidden app's window and survives the
+      --    unhide (verified), so they never flash on screen in step 2.
       for _, e in ipairs(plan.conceal) do
-         if e.bundleID and not stageApps[e.bundleID] then
-            if not hidden[e.bundleID] then
-               hidden[e.bundleID] = true
-               local app = e.win:application()
-               local isHidden = false
-               pcall(function() isHidden = app:isHidden() end)
-               if not isHidden then
-                  pcall(function() app:hide() end)
-                  ctx.touch(e.id)
-               end
-            end
-         else
-            -- a sibling of an on-stage window: the app must stay visible
-            minimizeIfNeeded(e, ctx)
-         end
+         if e.bundleID and protected[e.bundleID] then minimizeIfNeeded(e, ctx) end
       end
 
+      -- 2. Reveal the stage. Done before hiding anything else, so the incoming
+      --    window is already up and there is no frame with a bare desktop.
       for _, e in ipairs(plan.stage) do
          local app = e.win:application()
          local isHidden = false
@@ -102,21 +113,40 @@ M.backends.hide = {
          if isHidden then
             pcall(function() app:unhide() end)
             ctx.touch(e.id)
-            -- unhide reveals every window of the app; re-conceal the siblings
+         end
+         revealFramed(e, ctx)
+      end
+
+      -- 3. Now conceal whole apps that have nothing on stage.
+      --    Un-minimize first: hiding an app does not clear its minimized
+      --    windows from the Dock, so a sibling minimized in step 1 would sit
+      --    there indefinitely and pile up as you rotate. Hidden is the single
+      --    concealment state for a fully off-stage app.
+      local hidden = {}
+      for _, e in ipairs(plan.conceal) do
+         if e.bundleID and not protected[e.bundleID] and not hidden[e.bundleID] then
+            hidden[e.bundleID] = true
+            local app = e.win:application()
             for _, c in ipairs(plan.conceal) do
-               if c.bundleID == e.bundleID then minimizeIfNeeded(c, ctx) end
+               if c.bundleID == e.bundleID then
+                  local mini = false
+                  pcall(function() mini = c.win:isMinimized() end)
+                  if mini then
+                     pcall(function() c.win:unminimize() end)
+                     ctx.touch(c.id)
+                  end
+               end
+            end
+            local isHidden = false
+            pcall(function() isHidden = app:isHidden() end)
+            if not isHidden then
+               pcall(function() app:hide() end)
+               ctx.touch(e.id)
             end
          end
-         local wasMin = unminimizeIfNeeded(e, ctx)
-         if wasMin then
-            apply.unstashAndFrame(e.win, e.rect, {
-               touch = ctx.touch, cellSnapping = e.cellSnapping, tolerance = ctx.tolerance,
-            })
-         else
-            frameIfNeeded(e, e.rect, ctx)
-         end
-         pcall(function() e.win:raise() end)
       end
+
+      raiseInOrder(plan, ctx)
    end,
 }
 
@@ -133,11 +163,9 @@ M.backends.stack = {
          frameIfNeeded(e, plan.concealRect, ctx)
       end
       for _, e in ipairs(plan.stage) do
-         unminimizeIfNeeded(e, ctx)
-         frameIfNeeded(e, e.rect, ctx)
-         pcall(function() e.win:raise() end)
-         ctx.touch(e.id)
+         revealFramed(e, ctx)
       end
+      raiseInOrder(plan, ctx)
    end,
 }
 
@@ -147,21 +175,15 @@ M.backends.stack = {
 -- secretly stacked, but unminimize blocks ~183ms, so roughly one press in five
 -- stalls for a third of a second.
 M.backends.minimize = {
-   name = "minimize",
+   name            = "minimize",
    concealNeedsRect = false,
 
    apply = function(plan, ctx)
+      -- Reveal first so the incoming window is up before the outgoing one goes
+      -- to the Dock; concealing first leaves a frame showing bare desktop.
+      for _, e in ipairs(plan.stage) do revealFramed(e, ctx) end
       for _, e in ipairs(plan.conceal) do minimizeIfNeeded(e, ctx) end
-      for _, e in ipairs(plan.stage) do
-         local wasMin = unminimizeIfNeeded(e, ctx)
-         if wasMin then
-            apply.unstashAndFrame(e.win, e.rect, {
-               touch = ctx.touch, cellSnapping = e.cellSnapping, tolerance = ctx.tolerance,
-            })
-         else
-            frameIfNeeded(e, e.rect, ctx)
-         end
-      end
+      raiseInOrder(plan, ctx)
    end,
 }
 

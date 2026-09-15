@@ -8,6 +8,12 @@ M.defaults = {
    -- Everything else floats -- left alone, never minimized, never rotated.
    roster = {},
 
+   -- Apps that never join the rotation at all -- left exactly where you put
+   -- them, never moved, never concealed. Use for something you always want
+   -- parked in a corner. (hyper-space does the same thing per-window, on the
+   -- fly, and now persists across reloads.)
+   alwaysFloat = {},
+
    -- Beyond this many windows of one app, extra windows float. Keeps a browser
    -- with 11 tabs-as-windows from swamping the rotation.
    maxPerApp = 3,
@@ -94,6 +100,8 @@ function M.merge(user)
    -- roster as a set for O(1) lookup, keeping the list for display
    cfg.rosterSet = {}
    for _, b in ipairs(cfg.roster or {}) do cfg.rosterSet[b] = true end
+   cfg.alwaysFloatSet = {}
+   for _, b in ipairs(cfg.alwaysFloat or {}) do cfg.alwaysFloatSet[b] = true end
    return cfg
 end
 

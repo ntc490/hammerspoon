@@ -15,7 +15,8 @@ M.MANAGED  = "managed"
 M.FLOATING = "floating"
 M.IGNORED  = "ignored"
 
-local SETTINGS_KEY = "wm.membership.adhocApps"
+local SETTINGS_KEY  = "wm.membership.adhocApps"
+local EXCLUDED_KEY  = "wm.membership.excluded"
 
 function M.new(cfg)
    local self = setmetatable({
@@ -33,6 +34,30 @@ function M:load()
    if type(saved) == "table" then
       for _, b in ipairs(saved) do self.adhocApps[b] = true end
    end
+   -- Exclusions persist too: you pop a window out of the strip, park it in a
+   -- corner, and it must still be parked after a config reload. Ids are stable
+   -- for the life of a window, so this survives a reload but not the app
+   -- quitting -- which is the right scope.
+   local ex = hs.settings.get(EXCLUDED_KEY)
+   if type(ex) == "table" then
+      for _, id in ipairs(ex) do self.excluded[tonumber(id) or id] = true end
+   end
+end
+
+function M:saveExcluded()
+   local list = {}
+   for id in pairs(self.excluded) do list[#list + 1] = id end
+   table.sort(list)
+   hs.settings.set(EXCLUDED_KEY, list)
+end
+
+-- Drop ids whose windows are gone, so the list cannot grow without bound.
+function M:pruneExcluded(liveIds)
+   local changed = false
+   for id in pairs(self.excluded) do
+      if not liveIds[id] then self.excluded[id] = nil; changed = true end
+   end
+   if changed then self:saveExcluded() end
 end
 
 function M:save()
@@ -69,6 +94,11 @@ function M:classify(win)
    if not name then return M.IGNORED end
    if self.cfg.ignoreApps[name] then return M.IGNORED, name, bundleID end
 
+   if bundleID and self.cfg.alwaysFloatSet
+      and self.cfg.alwaysFloatSet[bundleID] then
+      return M.FLOATING, name, bundleID
+   end
+
    local id = win:id()
    if id and self.excluded[id] then return M.FLOATING, name, bundleID end
 
@@ -86,6 +116,7 @@ function M:include(win, alsoApp)
    local id = win:id()
    if not id then return false end
    self.excluded[id] = nil
+   self:saveExcluded()
    self.adhocIds[id] = true
    if alsoApp then
       local _, bundleID = self:appName(win)
@@ -103,6 +134,7 @@ function M:exclude(win)
    if not id then return false end
    self.adhocIds[id] = nil
    self.excluded[id] = true
+   self:saveExcluded()
    return true
 end
 
@@ -111,6 +143,7 @@ function M:clearAdhoc()
    self.adhocIds = {}
    self.excluded = {}
    self:save()
+   self:saveExcluded()
 end
 
 function M:describe()

@@ -70,7 +70,7 @@ never end up in your cycle, and you never have to prune them out.
 | shyper-a | adopt every visible window (the old snapshot, on demand) |
 | hyper-x | remove the focused window from the strip |
 | shyper-x | clear strip membership entirely |
-| hyper-space | toggle floating (on screen, out of rotation) |
+| hyper-space | pop out of / back into rotation — floated windows are never moved, concealed or rotated, and stay put across reloads |
 
 ### Apps and misc
 | Key | Action |

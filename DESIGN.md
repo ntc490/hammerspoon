@@ -293,6 +293,39 @@ Measured on one strip of 3 kitty windows + 2 single-window apps:
 one strip means two of every five rotations must use minimize. A strip of
 single-window apps rotates at a consistent ~40 ms.
 
+### Where the Dock entries come from
+
+`app:hide()` is per-app, so a window whose app still has something on stage
+cannot be hidden — it has to be minimized, and a minimized window appears in the
+Dock. With N windows of one app in the strip, **N-1 of them sit in the Dock**.
+They are not new windows; they are your own windows, concealed. Rotating to one
+restores it.
+
+That is inherent to per-app hiding, and the lever is `maxPerApp`. At `1`, only
+one window per app is in rotation and concealing it is always a clean
+`app:hide()` with no Dock entry — at the cost that the app's other windows float
+(visible, unmanaged) instead.
+
+Two leaks made this much worse than it needed to be, both fixed:
+
+- **Hiding an app did not clear its already-minimized siblings.** A sibling
+  minimized while the app was on stage stayed in the Dock after the whole app
+  was hidden. The backend now un-minimizes an app's windows before hiding it, so
+  "hidden" is the single concealment state for a fully off-stage app.
+- **Nothing restored a window we concealed once it stopped being managed.**
+  Windows dropped past `maxPerApp`, excluded with `hyper-x`, or orphaned when a
+  strip was rebuilt stayed minimized with nothing left to restore them —
+  accumulating in the Dock indefinitely. The reconciler now enforces: *never
+  leave a window concealed that we no longer manage*, and `disable()` sweeps the
+  same set.
+
+Verified: 14 rotations with no growth in minimized windows, and everything we
+concealed comes back on `disable()`.
+
+**Window creation is now logged unconditionally** (app, title, whether
+management was on, strip size). A window appearing on its own is the symptom of
+a whole class of bug, and a timestamped record beats trying to reproduce it.
+
 ### One correctness trap in `hide`
 
 `app:hide()` hides *every* window of an app, including ones deliberately
@@ -534,7 +567,7 @@ The one genuinely open item is perceptual rather than numeric: whether stacking
 ever feels confusing in Mission Control, where concealed windows show as a pile.
 Nothing in a benchmark can answer that; it needs a few days of use.
 
-## 11. Four correctness details that will bite otherwise
+## 11. Correctness and smoothness details that will bite otherwise
 
 **Never "launch" an app that already has windows.**
 `hs.application.launchOrFocusByBundleID` is treated by macOS as a *reopen*, and
@@ -552,6 +585,47 @@ exactly how a pile of kitty windows appears out of nowhere.
 
 Verified: five presses against an app with only minimized windows leaves exactly
 one window.
+
+### Ordering: why windows appeared to jump
+
+The first working implementation was correct but visibly jumpy — windows
+appeared, moved, and occasionally flashed. None of that was inherent; it was
+four avoidable things in the order operations were issued.
+
+Two macOS behaviours make the fix possible, both verified rather than assumed:
+
+- **`setFrame` works on a minimized window** and the frame survives the restore.
+- **`minimize` works on a window whose app is hidden** and survives `unhide`.
+
+So the backend now runs in this order:
+
+1. **Conceal siblings of on-stage apps first**, while their app may still be
+   hidden. Previously an app was unhidden and *then* its siblings minimized,
+   which made them flash on screen — literally an extra show-and-hide.
+2. **Frame each incoming window while it is still concealed**, so it reappears
+   already at stage geometry. Previously it was unminimized first and framed
+   0.35 s later, so it popped up at its old size and snapped.
+3. **Reveal the stage before concealing anything else**, so the incoming window
+   is up before the outgoing one leaves. Concealing first left a frame showing
+   bare desktop.
+4. **Raise the focused window last**, settling z-order once instead of raising
+   in slot order and re-raising on focus.
+
+Also removed: a double un-minimize (the caller un-minimized, then the helper
+checked and un-minimized again), and the 0.35 s deferred re-frame, which is
+unnecessary once framing happens before the restore.
+
+Measured after, sampling every 25 ms through a rotation:
+
+| | before | after |
+|---|---|---|
+| visible states the incoming window passes through | 2 (old size, then snap) | **1** |
+| frames with nothing visible | present | **0** |
+| frames with an extra window visible | present | **0** |
+| `cols=2` rotation p50 / p90 | 36.5 / 166 ms | **16.9 / 23.0 ms** |
+
+Removing the redundant work made it faster as well as smoother, which is the
+usual sign that the original sequence was doing things it did not need to.
 
 ### The other three
 

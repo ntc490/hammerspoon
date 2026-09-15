@@ -179,7 +179,7 @@ local function applyStrip(uuid, strip, focusActive)
    -- Build the whole pass, then hand it to the backend in one go. The hide
    -- backend needs app-level knowledge (you cannot hide an app that still has
    -- a window on stage), which a per-window interface cannot express.
-   local plan = { stage = {}, conceal = {} }
+   local plan = { stage = {}, conceal = {}, activeSlot = strip.active }
    if stash.concealNeedsRect() then
       plan.concealRect = rects[math.min(strip.active, #rects)] or rects[1]
    end
@@ -230,7 +230,10 @@ local function applyStrip(uuid, strip, focusActive)
    if focusActive then
       local e = strip:activeEntry()
       if e and e.win then
-         S.focusTimer = hs.timer.doAfter(apply.UNSTASH_DELAY, function()
+         -- Deferred only to keep focus() (which can spike to ~800ms) off the
+         -- hotkey path. Z-order is already correct from the backend's raise, so
+         -- this no longer causes a visible change.
+         S.focusTimer = hs.timer.doAfter(0.05, function()
             pcall(function() e.win:focus() end)
             touch(e.id)
          end)
@@ -256,6 +259,7 @@ local function reconcile(reason, focusActive)
          if id then live[id] = w end
       end
       S.wfIndex = live
+      S.members:pruneExcluded(live)
 
       -- 1. drop entries whose windows are gone
       for uuid, strip in pairs(S.strips) do
@@ -292,6 +296,22 @@ local function reconcile(reason, focusActive)
          end
       end
 
+      -- 2b. INVARIANT: never leave a window concealed that we no longer manage.
+      --     Windows dropped past maxPerApp, excluded with hyper-x, or orphaned
+      --     by a strip rebuild would otherwise sit minimized in the Dock
+      --     forever -- the pile you end up clicking through by hand.
+      for id in pairs(S.concealed) do
+         if not findEntry(id) then
+            local w = live[id]
+            if w then
+               stash.restore(w)
+               touch(id)
+               log.d("restored orphaned concealed window " .. tostring(id))
+            end
+            S.concealed[id] = nil
+         end
+      end
+
       -- 3. put the stage in order
       if not S.suspendApply then
          for uuid, strip in pairs(S.strips) do
@@ -323,6 +343,20 @@ local function onEvent(win, appName, event)
 
    -- our own doing; ignore the echo rather than treating it as user input
    if id and recentlyTouched(id) then return end
+
+   -- Window creation is logged unconditionally: a window appearing on its own
+   -- is the symptom of the "where did all these terminals come from" class of
+   -- bug, and it is far easier to diagnose from a timestamped record than by
+   -- trying to reproduce it later.
+   if event == hs.window.filter.windowCreated then
+      local title = ""
+      pcall(function() title = tostring(win:title()):sub(1, 40) end)
+      log.i(string.format("window CREATED: %s %q (managed=%s, strip=%d)",
+         tostring(appName), title, tostring(S.enabled),
+         (function() local n = 0
+            for _, st in pairs(S.strips) do n = n + st:count() end
+            return n end)()))
+   end
 
    if event == hs.window.filter.windowFocused and id then
       local strip, i = findEntry(id)
@@ -443,6 +477,14 @@ function M.disable()
          touch(e.id)
       end
    end
+   -- Anything we concealed that is no longer in a strip must still come back,
+   -- or it is stranded in the Dock with nothing left to restore it.
+   for id in pairs(S.concealed) do
+      local w = S.wfIndex and S.wfIndex[id]
+      if w then stash.restore(w) end
+      S.concealed[id] = nil
+   end
+
    -- membership survives the toggle; only the layout is undone
    if focused then
       S.refocusTimer = hs.timer.doAfter(apply.UNSTASH_DELAY * 2, function()
