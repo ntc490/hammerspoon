@@ -627,6 +627,41 @@ Measured after, sampling every 25 ms through a rotation:
 Removing the redundant work made it faster as well as smoother, which is the
 usual sign that the original sequence was doing things it did not need to.
 
+### Parked windows, and an app that fights back
+
+`hyper-u` pops a window out of the rotation; you can then minimize it to get it
+out of the way entirely. That did not stick, and the cause was not in the
+manager: **kitty restores its own minimized OS windows when its sibling windows
+are minimized or restored** — which the manager does constantly while rotating.
+Verified by instrumenting every un-minimize call site: not one of them was for
+the parked window. Firefox, with a single window, never showed the behaviour.
+
+So a floating window you minimized yourself is now *held down*: the state is
+recorded both from the `windowMinimized` event and by observation during
+reconcile, and re-applied if something else restores it. It is released the
+moment you focus the window, so it can never fight you — verified: restore it
+yourself and it stays up through further rotations.
+
+Two structural bugs surfaced on the way:
+
+- **The touch guard was suppressing reconciliation.** It exists to stop us
+  misreading our own echo as user intent, but it was returning early *before*
+  scheduling a reconcile. Drift that an app causes **in reaction to** what we
+  just did was therefore never repaired — the exact case here. It now skips only
+  the intent interpretation, never the reconcile.
+- **Exclusions were pruned from a single snapshot** of a live-updating cache, so
+  a window that briefly dropped out of the filter during a hide or minimize lost
+  its exclusion permanently. Pruning now requires several consecutive misses.
+
+### A testing trap worth recording
+
+`hs.timer.usleep` **blocks Hammerspoon's main thread**, so a test that sleeps
+between steps freezes the very event loop it is trying to observe: no window
+events are delivered, no timers fire, and no reconcile runs. Several
+measurements here were wrong because of it, showing "the manager never reacted"
+when the manager had simply never been allowed to run. Tests that involve events
+must be chained with `hs.timer.doAfter`, never `usleep`.
+
 ### The other three
 
 

@@ -282,6 +282,7 @@ M.toggleFloat = log.verb("toggleFloat", function()
    else
       R.members():include(win, false)
       R.setFloating(id, nil)
+      R.state.parkedMin[id] = nil
       local name, bundleID = R.members():appName(win)
       if not R.findEntry(id) then R.adopt(win, name, bundleID, true) end
       withStrip(function(strip, uuid)

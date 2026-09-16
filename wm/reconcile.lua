@@ -31,6 +31,7 @@ local S = {
    floating   = {},  -- winId -> true
    touched    = {},  -- winId -> abstime ns
    concealed  = {},  -- winId -> true; our model of what is off stage
+   parkedMin  = {},  -- winId -> true; floating window YOU minimized, held down
    viewRatio  = {},  -- screenUUID -> number
    widths     = {},  -- screenUUID -> { fractions }
    busy       = false,
@@ -150,7 +151,11 @@ local function release(id, restoreFrame)
       end
       touch(id)
    end
-   S.meta[id] = nil
+   -- Keep app identity: a released window usually becomes floating, and
+   -- protectedApps needs its bundleID. Drop only the restore geometry.
+   if m then
+      S.meta[id] = { app = m.app, bundleID = m.bundleID }
+   end
    return entry
 end
 M.release = release
@@ -288,7 +293,19 @@ local function reconcile(reason, focusActive)
 
       -- 2. classify anything new
       for id, w in pairs(live) do
-         if not findEntry(id) and not S.floating[id] then
+         if not findEntry(id) and S.floating[id] then
+            -- A floating window still needs its app recorded: protectedApps is
+            -- what stops app:hide() from hiding a window you deliberately
+            -- parked, and release() clears meta when a window leaves the strip.
+            -- Without this the parked window's own app gets hidden out from
+            -- under it.
+            local m = S.meta[id]
+            if not (m and m.bundleID) then
+               local _, appName, bundleID = S.members:classify(w)
+               S.meta[id] = { app = appName, bundleID = bundleID,
+                              origFrame = m and m.origFrame or nil }
+            end
+         elseif not findEntry(id) and not S.floating[id] then
             local cls, appName, bundleID = S.members:classify(w)
             if cls == Membership.MANAGED then
                if S.cfg.maxPerApp > 0 and countForApp(bundleID) >= S.cfg.maxPerApp then
@@ -312,13 +329,46 @@ local function reconcile(reason, focusActive)
       --     forever -- the pile you end up clicking through by hand.
       for id in pairs(S.concealed) do
          if not findEntry(id) then
-            local w = live[id]
-            if w then
-               stash.restore(w)
-               touch(id)
-               log.d("restored orphaned concealed window " .. tostring(id))
+            -- A floating window is deliberately unmanaged: if you popped it out
+            -- and minimized it yourself, that is your decision, not an orphan
+            -- to clean up. Restoring it here is what made a parked window
+            -- un-minimize itself.
+            if not S.floating[id] then
+               local w = live[id]
+               if w then
+                  stash.restore(w)
+                  touch(id)
+                  log.d("restored orphaned concealed window " .. tostring(id))
+               end
             end
             S.concealed[id] = nil
+         end
+      end
+
+      -- 2c. Hold down a floating window you minimized yourself.
+      --     Observed, not event-driven: our own operations set the touch guard,
+      --     and some apps (kitty) restore their minimized windows in reaction,
+      --     so the event for it is indistinguishable from our own echo.
+      local focusedNow = hs.window.focusedWindow()
+      local focusedId = focusedNow and focusedNow:id() or nil
+      for id in pairs(S.floating) do
+         local w = live[id]
+         if not w or findEntry(id) then
+            S.parkedMin[id] = nil
+         else
+            local mini = false
+            pcall(function() mini = w:isMinimized() end)
+            if mini then
+               S.parkedMin[id] = true          -- you put it away; remember that
+            elseif S.parkedMin[id] then
+               if focusedId == id then
+                  S.parkedMin[id] = nil        -- you brought it back; let go
+               else
+                  pcall(function() w:minimize() end)
+                  touch(id)
+                  log.d("re-minimized parked window " .. tostring(id))
+               end
+            end
          end
       end
 
@@ -351,38 +401,50 @@ local function onEvent(win, appName, event)
    local ok, id = pcall(function() return win and win:id() end)
    if not ok then return end
 
-   -- our own doing; ignore the echo rather than treating it as user input
-   if id and recentlyTouched(id) then return end
+   -- The touch guard exists to stop us misreading our own echo as user intent.
+   -- It must NOT skip reconciliation: an app can change its own windows in
+   -- reaction to what we just did (kitty restores minimized siblings when its
+   -- other windows are minimized), and that drift still has to be repaired.
+   local echo = id and recentlyTouched(id)
 
-   -- Window creation is logged unconditionally: a window appearing on its own
-   -- is the symptom of the "where did all these terminals come from" class of
-   -- bug, and it is far easier to diagnose from a timestamped record than by
-   -- trying to reproduce it later.
-   if event == hs.window.filter.windowCreated then
-      local title = ""
-      pcall(function() title = tostring(win:title()):sub(1, 40) end)
-      log.i(string.format("window CREATED: %s %q (managed=%s, strip=%d)",
-         tostring(appName), title, tostring(S.enabled),
-         (function() local n = 0
-            for _, st in pairs(S.strips) do n = n + st:count() end
-            return n end)()))
-   end
+   if not echo then
+      if event == hs.window.filter.windowCreated then
+         local title = ""
+         pcall(function() title = tostring(win:title()):sub(1, 40) end)
+         log.i(string.format("window CREATED: %s %q (managed=%s, strip=%d)",
+            tostring(appName), title, tostring(S.enabled),
+            (function() local n = 0
+               for _, st in pairs(S.strips) do n = n + st:count() end
+               return n end)()))
+      end
 
-   if event == hs.window.filter.windowFocused and id then
-      local strip, i = findEntry(id)
-      if strip then
-         -- A managed window the user reached by Cmd-Tab or a Dock click:
-         -- promote it into the active column instead of fighting them.
-         if not strip:isVisible(i) then
-            strip:promote(id)
-            log.d("promoted externally-focused " .. tostring(appName))
-         else
-            for slot, idx in ipairs(strip:visibleIndices()) do
-               if idx == i then strip.active = slot break end
+      -- You minimized a window you had already popped out of the rotation.
+      -- Recorded here as well as by observation in reconcile(), because some
+      -- apps restore the window before the next reconcile gets to look at it.
+      if event == hs.window.filter.windowMinimized and id and S.floating[id] then
+         S.parkedMin[id] = true
+         log.d("parked (minimized while floating): " .. tostring(id))
+      end
+
+      -- You brought a parked window back yourself: stop holding it down.
+      if event == hs.window.filter.windowFocused and id and S.parkedMin[id] then
+         S.parkedMin[id] = nil
+         log.d("unparked (you focused it): " .. tostring(id))
+      end
+
+      if event == hs.window.filter.windowFocused and id then
+         local strip, i = findEntry(id)
+         if strip then
+            if not strip:isVisible(i) then
+               strip:promote(id)
+               log.d("promoted externally-focused " .. tostring(appName))
+            else
+               for slot, idx in ipairs(strip:visibleIndices()) do
+                  if idx == i then strip.active = slot break end
+               end
             end
          end
       end
-      -- a floating window taking focus is deliberately left alone
    end
 
    scheduleReconcile(event)
@@ -494,6 +556,8 @@ function M.disable()
       if w then stash.restore(w) end
       S.concealed[id] = nil
    end
+
+   S.parkedMin = {}
 
    -- membership survives the toggle; only the layout is undone
    if focused then

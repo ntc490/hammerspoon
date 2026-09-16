@@ -51,11 +51,27 @@ function M:saveExcluded()
    hs.settings.set(EXCLUDED_KEY, list)
 end
 
--- Drop ids whose windows are gone, so the list cannot grow without bound.
+-- Drop ids whose windows are really gone, so the list cannot grow without
+-- bound. Requires several consecutive misses: the window filter is a live
+-- cache and a window can briefly drop out of it while being hidden or
+-- minimized. Pruning on a single miss silently un-excluded parked windows.
+local PRUNE_AFTER_MISSES = 5
+
 function M:pruneExcluded(liveIds)
+   self.missed = self.missed or {}
    local changed = false
    for id in pairs(self.excluded) do
-      if not liveIds[id] then self.excluded[id] = nil; changed = true end
+      if liveIds[id] then
+         self.missed[id] = nil
+      else
+         local n = (self.missed[id] or 0) + 1
+         self.missed[id] = n
+         if n >= PRUNE_AFTER_MISSES then
+            self.excluded[id] = nil
+            self.missed[id] = nil
+            changed = true
+         end
+      end
    end
    if changed then self:saveExcluded() end
 end

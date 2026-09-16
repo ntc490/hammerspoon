@@ -51,6 +51,11 @@ This survives a config reload (the exclusion is remembered by window), but not
 the app quitting — a new window is a new window. For something you *always*
 want parked, put its bundle ID in `alwaysFloat` in `init.lua` instead.
 
+If you want it gone rather than parked, minimize it after `hyper-u` and it
+stays minimized: kitty restores its own minimized windows when its siblings are
+touched, so the manager holds it down for you. Focus it again (Dock click, or
+un-minimize it) and the hold is released immediately.
+
 Note that pop-out dialogs (a Teams chat window, say) are `AXDialog` and are
 ignored entirely — they already float and never join the rotation.
 
