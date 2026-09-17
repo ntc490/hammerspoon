@@ -459,6 +459,12 @@ function M.start(cfg, onReady)
    log.setLevel(cfg.logLevel)
    log.budgetMs = cfg.budgetMs
 
+   -- Bring home anything a previous run parked on a stash space. A reload while
+   -- windows were concealed would otherwise leave them on a desktop the manager
+   -- no longer knows about. No-op unless the spaces backend has been used.
+   local swept = stash.sweepStashSpaces()
+   if swept > 0 then log.i("swept " .. swept .. " window(s) off the stash space") end
+
    -- Filter construction costs ~3.15s. Off the load path, or every hyper-R
    -- reload freezes Hammerspoon for three seconds.
    -- The timer MUST be retained: an unreferenced hs.timer is garbage collected

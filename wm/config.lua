@@ -42,6 +42,13 @@ M.defaults = {
    innerPadding = 8,
    outerPadding = 16,
 
+   -- hyper-w placement layer (wm/place.lua). The corner preset is the "park
+   -- Teams in the bottom right" size. Either absolute pixels or, when <= 1, a
+   -- fraction of the screen; it is capped at a fraction of whatever display it
+   -- lands on, so a size tuned for the big monitor shrinks on the laptop
+   -- instead of hanging off the edge.
+   cornerSize = { w = 520, h = 760 },
+
    -- Seconds. NOT decoration: an animated setFrame is driven by hs.window's own
    -- timer and returns almost immediately, where a synchronous one blocks the
    -- hotkey until the app finishes relayout. 0 makes every resize verb slow.
@@ -69,6 +76,11 @@ M.defaults = {
    -- "stack"    : fastest, but concealed windows sit directly behind the stage
    --              window and show through anything transparent.
    -- "minimize" : classic Dock minimize; ~1 press in 5 stalls ~300ms.
+   -- "spaces"   : EXPERIMENTAL. Concealed windows move to a dedicated space.
+   --              The only genuinely per-window option, so no protectedApps
+   --              dance and no Dock entries for same-app siblings. Creates one
+   --              extra desktop per display the first time it conceals
+   --              anything, and remembers it across reloads.
    stashBackend = "hide",
    logLevel     = "info",
    budgetMs     = 50,

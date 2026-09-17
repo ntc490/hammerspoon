@@ -6,6 +6,8 @@ local R          = require("wm.reconcile")
 local layout     = require("wm.layout")
 local stash      = require("wm.stash")
 local Membership = require("wm.membership")
+local apply      = require("wm.apply")
+local place      = require("wm.place")
 local log        = require("wm.log")
 
 local M = { reconcile = R, log = log }
@@ -38,7 +40,7 @@ function M.start(userCfg)
    -- move from its own timer, so the call returns in ~0.2ms instead of blocking
    -- for up to 120ms while the app relayouts (DESIGN.md §11).
    hs.window.animationDuration = c.animationDuration
-   require("wm.apply").DURATION = c.animationDuration
+   apply.DURATION = c.animationDuration
    hs.window.setFrameCorrectness = false -- doubles AX traffic per move
    log.budgetMs = c.budgetMs
    R.start(c, function(ms)
@@ -188,6 +190,53 @@ M.maximizeToggle = log.verb("maximizeToggle", function()
       end
       refresh(strip, uuid, true)
    end)
+end)
+
+------------------------------------------------------------------ placement
+
+-- hyper-w then a letter (see init.lua). Sets a frame on the focused window and
+-- does nothing else -- no membership change, no float toggle. Works with
+-- management on or off, which is the point: it is the old pushLeft/pushRight/
+-- pushFull set, back.
+--
+-- On a window that is still in the rotation the reconciler will pull it back to
+-- its column, by design: a placement key must never quietly unmanage something.
+-- Pop it out with hyper-u first if you want the placement to stick.
+local PLACE_LABEL = {
+   left   = "Left half",     right  = "Right half",
+   top    = "Top half",      bottom = "Bottom half",
+   center = "Centered",      full   = "Full screen",
+   corner = "Bottom corner",
+}
+
+M.place = log.verb("place", function(kind)
+   local win = hs.window.focusedWindow()
+   if not win then R.alert("Nothing focused") return end
+
+   local screen = win:screen()
+   if not screen then return end
+
+   local c    = cfg()
+   local sc   = Config.forScreen(c, screen:getUUID())
+   local rect = place.rect(kind, screen:frame(), {
+      outerPadding = c.outerPadding,
+      innerPadding = c.innerPadding,
+      viewRatio    = sc.viewRatio,
+      corner       = c.cornerSize,
+   })
+   if not rect then R.alert("Unknown placement: " .. tostring(kind)) return end
+
+   -- Terminals land on a character-cell boundary rather than the frame we ask
+   -- for, so they get the single deferred correction pass (DESIGN.md §11).
+   local bundleID
+   pcall(function() bundleID = win:application():bundleID() end)
+
+   apply.frame(win, rect, {
+      touch        = R.touch,
+      cellSnapping = c.cellSnappingApps[bundleID or ""] or false,
+      tolerance    = c.frameTolerance,
+   })
+   R.alert(PLACE_LABEL[kind] or kind)
 end)
 
 --------------------------------------------------------------- membership

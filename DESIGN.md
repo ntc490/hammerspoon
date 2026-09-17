@@ -271,6 +271,13 @@ which rules out anything that merely reorders or repositions windows.
 The Dock minimize effect is already set to `scale` (the faster of the two), so
 183 ms is the *best* case for unminimize, not the worst.
 
+Re-measured in isolation on 2026-09-16 — one call, 0.7 s of settle either side —
+`unminimize()` blocks **0.5 ms**, not 183 ms, and `app:unhide()` 1.6 ms rather
+than 38–42 ms. Both numbers are real: the 183 ms is what you pay when the Dock
+animation from the *previous* press is still in flight, which is exactly the
+key-repeat case this table is about. Worth stating explicitly, because measuring
+the primitive alone makes every backend look free.
+
 ### The three backends, same strip, 18 rotations each
 
 Measured on one strip of 3 kitty windows + 2 single-window apps:
@@ -341,7 +348,56 @@ were concealed.
 | Move off-screen | macOS clamps to keep ~40px on screen — and that sliver lands exactly where the wallpaper shows. Verified, not assumed. |
 | Shrink concealed windows tiny | Terminals reflow their grid on resize; destructive to scrollback and layout. |
 | Window alpha = 0 | No usable AX attribute. |
-| `hs.spaces.moveWindowToSpace` | Genuinely per-window and truly hidden, but drives Mission Control through private APIs at 0.3s per operation — no better than minimize. |
+| `hs.spaces.moveWindowToSpace` | Re-opened and built in 2026-09-16; see below. Still rejected, but not for the reason first recorded here. |
+
+### Re-opened: the spaces backend, measured properly (2026-09-16)
+
+The line above used to read "0.3s per operation — no better than minimize". That
+number does not reproduce, so the backend was actually built (`stashBackend =
+"spaces"`) and measured. The structural case for it is real: moving a window to
+another space is the only genuinely **per-window** concealment, and every
+complication in `hide` comes from being per-*app* — the `protectedApps` dance,
+siblings that must be minimized instead of hidden, and the N-1 Dock entries that
+leaves behind.
+
+Four things had to be true for it to work at all. All four are, verified:
+
+| | |
+|---|---|
+| `moveWindowToSpace` main-thread block | **2.6–3.1 ms**, 5/5 moves landed |
+| the window filter still sees a window on another space | **yes** — otherwise reconcile would drop it from the strip and strand it |
+| `frame` / `isMinimized` readable across spaces | **yes** |
+| `setFrame` on a window parked on another space | **works** — so the pre-frame-while-concealed trick from §11 applies here too |
+
+And then it lost anyway. Same strip (3 kitty windows), same session, 12
+rotations each:
+
+| backend | p50 | p90 | max | over 50ms |
+|---|---|---|---|---|
+| `hide` | **13.4 ms** | 337.1 ms | 369.5 ms | 2/12 |
+| `spaces` | 32.3 ms | **249.1 ms** | **274.0 ms** | 3/12 |
+
+A 3 ms primitive did **not** produce a 3 ms backend. Whatever the cost is, it is
+not in `moveWindowToSpace` — it is in the surrounding space bookkeeping, and it
+puts p50 nearly 2.5× worse than `hide` for a marginally shorter tail. So the old
+conclusion stands even though the old number was wrong, which is its own lesson:
+a rejected option recorded with a number but no method is worth re-testing.
+
+(Both tails here are far worse than the 165.9 ms in the table above. That run
+had 3 kitty windows + 2 single-window apps; this one is three windows of *one*
+app, which is precisely the same-app-sibling case §5 identifies as where `hide`'s
+tail comes from. Not a regression — a worse strip.)
+
+**The finding that actually settles it.** After `disable()` *and* an explicit
+sweep, **3 windows were still parked on the stash space** — the teardown
+reported bringing 1 home. They were only recovered by removing the space by
+hand. So the restore path is not reliable, and the failure mode is a window
+stranded on a desktop the manager no longer knows about, where you will not
+think to look for it. `hide` and `minimize` fail visibly, into the Dock; this
+fails invisibly.
+
+The backend is left in the tree, opt-in and marked experimental, because the
+measurements above are worth keeping executable. It should not be used.
 
 Switching is one config line: `stashBackend = "hide" | "stack" | "minimize"`.
 The pluggable interface earned its keep — this question got re-opened twice.
@@ -641,6 +697,38 @@ recorded both from the `windowMinimized` event and by observation during
 reconcile, and re-applied if something else restores it. It is released the
 moment you focus the window, so it can never fight you — verified: restore it
 yourself and it stays up through further rotations.
+
+### Placing a window: `hyper-w`, then a letter
+
+The pre-rework config had `hyper-h/l/k/j` for the four halves and `hyper-x` for
+full-with-padding. Every one of those letters is now strip motion or membership,
+and `F` is Firefox, so the set came back as a **leader key** (`hs.hotkey.modal`)
+rather than a chord: `hyper-w`, one letter, exits. It self-cancels after two
+seconds, or on `esc` — an unnoticed stuck modal would swallow `h/j/k/l`, which
+are the keys you reach for most.
+
+The math lives in `wm/place.lua`, pure and unit-tested like `wm/layout.lua`.
+Restoring the old functions surfaced the bug class that module's header warns
+about: both `pushRight()` and `pushFull()` computed `x` from `frame.w` alone,
+dropping `frame.x`, so on a second display they placed the window back on the
+primary. Every rect is now derived from the screen's own origin, with regression
+tests naming that specifically.
+
+Two deliberate choices:
+
+- **Centering reuses `viewRatio`**, so a centered floating window lands in
+  exactly the box a single managed column would get, rather than near it. On an
+  ultrawide that reproduces the old `isWideScreen` two-thirds behaviour, driven
+  by per-screen config instead of a global.
+- **A placement does not unmanage the window.** On something still in the
+  rotation the reconciler pulls it straight back to its column, which makes
+  placement effectively a no-op there. That is the trade taken on purpose: the
+  alternative — placing implies floating — means a key you press for a quick
+  look silently drops the window out of your rotation. `hyper-u` first, then
+  place, is the explicit path, and it is what the Teams corner wants anyway.
+
+Measured live, all six placements landing exactly on the computed rect:
+**12–21 ms** per press, against a 50 ms budget.
 
 Two structural bugs surfaced on the way:
 

@@ -188,6 +188,152 @@ M.backends.minimize = {
    end,
 }
 
+-------------------------------------------------------------------- spaces
+
+-- EXPERIMENTAL, opt-in: stashBackend = "spaces".
+--
+-- Concealed windows are moved to a dedicated space instead of being hidden or
+-- minimized. The structural appeal is that it is genuinely PER WINDOW, and
+-- every complication in `hide` comes from being per-APP: the protectedApps
+-- dance, siblings that must be minimized instead of hidden, and the N-1 Dock
+-- entries that leaves behind (DESIGN.md §5). None of that exists here.
+--
+-- Re-measured 2026-09-16 on the built-in display, because DESIGN.md §5 rejected
+-- this at "0.3s per operation" and that number does not reproduce:
+--   moveWindowToSpace        2.6-3.1 ms main-thread block, 5/5 moves landed
+--   window filter            still sees a window parked on another space
+--   frame / isMinimized      readable across spaces
+--   setFrame                 WORKS on a window parked on another space
+--
+-- That last one matters: it means the pre-frame-while-concealed trick from §11
+-- works here too, so a revealed window arrives already at stage geometry.
+
+local SPACES_KEY = "wm.spaces.stash"
+local spacesMap  = nil -- screenUUID -> spaceID, lazily read from hs.settings
+
+local function stashMap()
+   if not spacesMap then spacesMap = hs.settings.get(SPACES_KEY) or {} end
+   return spacesMap
+end
+
+local function saveStashMap() hs.settings.set(SPACES_KEY, spacesMap or {}) end
+
+local function spaceExists(screenUUID, id)
+   for _, s in ipairs(hs.spaces.spacesForScreen(screenUUID) or {}) do
+      if s == id then return true end
+   end
+   return false
+end
+
+-- The space concealed windows live on: created once per display and remembered
+-- in hs.settings. The persistence is not an optimisation -- after a reload we
+-- must still be able to find windows a previous run parked, or they are
+-- stranded on a desktop with nothing left to bring them back.
+local function stashSpace(screenUUID)
+   local map = stashMap()
+   local id  = map[screenUUID]
+   if id and spaceExists(screenUUID, id) then return id end
+
+   local before = {}
+   for _, sp in ipairs(hs.spaces.spacesForScreen(screenUUID) or {}) do before[sp] = true end
+   if not pcall(function() hs.spaces.addSpaceToScreen(screenUUID, true) end) then
+      return nil
+   end
+   for _, sp in ipairs(hs.spaces.spacesForScreen(screenUUID) or {}) do
+      if not before[sp] then
+         map[screenUUID] = sp
+         saveStashMap()
+         return sp
+      end
+   end
+   return nil
+end
+
+local function currentSpaceFor(win)
+   local ok, sp = pcall(function()
+      return hs.spaces.activeSpaceOnScreen(win:screen():getUUID())
+   end)
+   if ok and sp then return sp end
+   local ok2, sp2 = pcall(hs.spaces.focusedSpace)
+   return ok2 and sp2 or nil
+end
+
+local function onSpace(win, spaceID)
+   for _, sp in ipairs(hs.spaces.windowSpaces(win) or {}) do
+      if sp == spaceID then return true end
+   end
+   return false
+end
+
+local function moveToSpace(win, spaceID, ctx, id)
+   if not spaceID then return end
+   if onSpace(win, spaceID) then return end
+   pcall(function() hs.spaces.moveWindowToSpace(win, spaceID) end)
+   if ctx and id then ctx.touch(id) end
+end
+
+M.backends.spaces = {
+   name = "spaces",
+   concealNeedsRect = false,
+
+   apply = function(plan, ctx)
+      -- Reveal first, as every backend does: the incoming window must be up
+      -- before the outgoing one leaves, or there is a frame of bare desktop.
+      for _, e in ipairs(plan.stage) do
+         moveToSpace(e.win, currentSpaceFor(e.win), ctx, e.id)
+         -- A window can arrive here hidden or minimized -- by you, or by a
+         -- previous backend if stashBackend was switched at runtime. Moving it
+         -- to this space does not make a hidden app visible, so undo that too.
+         local app = e.win:application()
+         local isHidden = false
+         pcall(function() isHidden = app:isHidden() end)
+         if isHidden then
+            pcall(function() app:unhide() end)
+            ctx.touch(e.id)
+         end
+         revealFramed(e, ctx)
+      end
+
+      -- Frame BEFORE the move out, so the window is already at stage geometry
+      -- when it comes back -- the same ordering that stopped the visible
+      -- two-step with minimize (§11).
+      for _, e in ipairs(plan.conceal) do
+         local oku, uuid = pcall(function() return e.win:screen():getUUID() end)
+         if oku and uuid then moveToSpace(e.win, stashSpace(uuid), ctx, e.id) end
+      end
+
+      raiseInOrder(plan, ctx)
+   end,
+
+   -- Leaving management: a moved window has to come back, or disabling the
+   -- manager leaves it on a desktop you never chose.
+   restore = function(win) moveToSpace(win, currentSpaceFor(win)) end,
+}
+
+-- Anything a previous run left parked comes home. Called from reconcile.start:
+-- a reload while windows were concealed would otherwise strand them, and the
+-- map is empty unless the spaces backend has actually been used.
+function M.sweepStashSpaces()
+   if not hs.spaces then return 0 end
+   local map, n = stashMap(), 0
+   for screenUUID, spaceID in pairs(map) do
+      if spaceExists(screenUUID, spaceID) then
+         local home = hs.spaces.activeSpaceOnScreen(screenUUID)
+         for _, wid in ipairs(hs.spaces.windowsForSpace(spaceID) or {}) do
+            local w = hs.window.get(wid)
+            if w and home then
+               pcall(function() hs.spaces.moveWindowToSpace(w, home) end)
+               n = n + 1
+            end
+         end
+      else
+         map[screenUUID] = nil -- removed by hand since we made it
+      end
+   end
+   saveStashMap()
+   return n
+end
+
 M.current = M.backends.hide
 
 function M.use(name)
@@ -209,6 +355,9 @@ function M.restore(win)
    pcall(function()
       if win:isMinimized() then win:unminimize() end
    end)
+   -- A backend that moved the window somewhere else has to undo that too;
+   -- unhide and unminimize cannot reach a window parked on another space.
+   if M.current.restore then pcall(function() M.current.restore(win) end) end
 end
 
 return M

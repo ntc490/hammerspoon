@@ -71,6 +71,29 @@ ignored entirely — they already float and never join the rotation.
 Presets are per-screen. The BenQ starts at 66% of the panel; the default screen
 starts at 100%.
 
+## Putting a window somewhere
+
+`hyper-w`, then one letter. Places the focused window and exits; `esc` or two
+seconds of nothing cancels.
+
+| | |
+|---|---|
+| `h` / `l` | left / right half |
+| `k` / `j` | top / bottom half |
+| `c` | centered — the same box a single managed column gets |
+| `f` | full screen (minus padding) |
+| `b` | bottom-right corner, at `cornerSize` — the Teams park |
+
+These are the old `pushLeft`/`pushRight`/`pushFull` keys, back. They work
+whether management is on or off. It is a leader key rather than a chord because
+every letter the old config used for this — `h l j k x` — is now strip motion or
+membership.
+
+A placement **does not** take the window out of the rotation. On a managed
+window the reconciler pulls it back to its column, by design: a placement key
+should never quietly unmanage something. Press `hyper-u` first if you want it to
+stick, which is also what you want for the Teams corner.
+
 ## When it misbehaves
 
 - `hyper-d` — dumps strip, frames, membership and per-verb latency to the
@@ -86,6 +109,10 @@ All in `init.lua`:
 - `roster` — bundle IDs in the rotation. `hyper-d` prints bundle IDs.
 - `screens` — per-display `viewRatio` and presets, keyed by UUID (`hyper-d`
   prints it).
+- `cornerSize` — `{ w, h }` for `hyper-w b`. Pixels, or a fraction of the
+  screen when ≤ 1. Capped at a fraction of whatever display it lands on, so a
+  size tuned for the big monitor shrinks on the laptop instead of hanging off
+  the edge.
 - `maxPerApp` — default 3; extra windows of one app float. Note that with N
   windows of one app in the strip, N-1 sit minimized in the Dock (hiding is
   per-app, so siblings of an on-stage window must be minimized). Set it to 1 if
@@ -108,7 +135,7 @@ window, so it is set to auto-hide (`defaults write com.apple.dock autohide
 ## Dev
 
 ```
-./tests/run.sh                      # 44 unit tests, no Hammerspoon needed
+./tests/run.sh                      # 59 unit tests, no Hammerspoon needed
 ./tools/hs <<< 'return 1+1'         # run Lua in the live Hammerspoon
 echo 'require("tools.bench").run()' | ./tools/hs   # window-API benchmark
 ```

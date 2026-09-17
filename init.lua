@@ -95,6 +95,43 @@ bind(hyper, ".", function() wm.adjustView(0.05)  end)
 bind(hyper, "/", function() wm.resetView() end)
 bind(hyper, "M", function() wm.maximizeToggle() end) -- M, so F stays Firefox
 
+-- placement layer: hyper-w, then one letter. A leader rather than a chord
+-- because every letter the old config used for placement -- h l j k x -- is now
+-- strip motion or membership, and F is Firefox. Places the focused window and
+-- exits; it works with management on or off.
+--
+-- A placement does NOT unmanage the window, so on something still in the
+-- rotation the reconciler pulls it back to its column. hyper-u first if you
+-- want it to stick -- that is the deliberate split between "park it" and
+-- "put it there".
+local placeMode = hs.hotkey.modal.new(hyper, "W")
+
+local placeKeys = {
+   h = "left",   l = "right",
+   k = "top",    j = "bottom",
+   c = "center", f = "full",
+   b = "corner",              -- bottom corner, sized by cfg.cornerSize
+}
+
+-- The timer is stored on the modal, not in a local: an unretained hs.timer is
+-- garbage collected before it fires (DESIGN.md §10), and this one is what stops
+-- a stray hyper-w from leaving the layer up, swallowing h/j/k/l.
+function placeMode:entered()
+   self._alert = hs.alert.show("place  h l k j  c f  b", 2)
+   if self._timer then self._timer:stop() end
+   self._timer = hs.timer.doAfter(2, function() self:exit() end)
+end
+
+function placeMode:exited()
+   if self._timer then self._timer:stop(); self._timer = nil end
+   if self._alert then hs.alert.closeSpecific(self._alert); self._alert = nil end
+end
+
+for key, kind in pairs(placeKeys) do
+   placeMode:bind({}, key, function() placeMode:exit(); wm.place(kind) end)
+end
+placeMode:bind({}, "escape", function() placeMode:exit() end)
+
 -- membership (DESIGN.md section 4)
 bind(hyper,  "A",     function() wm.addWindow() end)       -- add focused window
 bind(shyper, "A",     function() wm.adoptAllVisible() end) -- the old snapshot, on demand
