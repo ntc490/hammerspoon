@@ -54,6 +54,10 @@ end
 M.enable = log.verb("enable", function(cols)
    if R.enable(cols) then
       R.alert(cols == 2 and "Focus: side by side" or "Focus: single")
+      -- Entering focus mode is when a lost app actually bites: its windows
+      -- silently are not in the strip, and the symptom is a rotation that
+      -- does nothing. Off the hotkey path, so the mode alert lands first.
+      R.warnIfFilterLost(0.4)
    end
 end)
 

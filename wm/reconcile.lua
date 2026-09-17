@@ -531,6 +531,23 @@ function M.checkFilterHealth()
    return missing
 end
 
+-- Detection is worth running at more than one moment. Of the five losses seen
+-- in the console so far, three followed a dock/undock, one followed windows
+-- being moved between spaces, and one had no identified trigger at all -- so a
+-- screen-change hook alone would miss cases. Pressing hyper-1 is the other
+-- moment you actually care whether the inventory is complete.
+function M.warnIfFilterLost(delay)
+   if S.healthTimer then S.healthTimer:stop() end
+   S.healthTimer = hs.timer.doAfter(delay or 0.4, function()
+      local missing = M.checkFilterHealth()
+      if #missing > 0 then
+         local names = table.concat(missing, ", ")
+         log.w("window filter lost " .. names .. " -- shyper-w rebuilds it")
+         alert("wm: lost " .. names .. " - shyper-w to rebuild")
+      end
+   end)
+end
+
 -- Rebuilds the inventory without a full config reload. Deliberately manual
 -- (shyper-w): it blocks Hammerspoon for ~3s, which is not something to inflict
 -- on you automatically in the middle of typing.
@@ -575,18 +592,10 @@ function M.start(cfg, onReady)
       S.strips = {}
       scheduleReconcile("screenChange")
 
-      -- Dock/undock is when the filter loses apps. Check once the layout has
-      -- settled -- a burst of screen events fires several of these, and only
-      -- the last one should do the work.
-      if S.healthTimer then S.healthTimer:stop() end
-      S.healthTimer = hs.timer.doAfter(3.0, function()
-         local missing = M.checkFilterHealth()
-         if #missing > 0 then
-            local names = table.concat(missing, ", ")
-            log.w("window filter lost " .. names .. " -- shyper-w rebuilds it")
-            alert("wm: lost " .. names .. " - shyper-w to rebuild")
-         end
-      end)
+      -- Dock/undock is the main trigger. Check once the layout has settled --
+      -- a burst of screen events fires several of these, and only the last
+      -- one should do the work.
+      M.warnIfFilterLost(3.0)
    end)
    S.screenWatcher:start()
 end
