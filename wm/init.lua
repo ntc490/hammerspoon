@@ -239,6 +239,20 @@ M.place = log.verb("place", function(kind)
    R.alert(PLACE_LABEL[kind] or kind)
 end)
 
+---------------------------------------------------------- filter health
+
+-- shyper-w: rebuild the window inventory without a full config reload.
+--
+-- hs.window.filter loses an app now and then -- reliably around dock/undock --
+-- and when it does, that app's windows vanish from the manager entirely: not
+-- floating, not excluded, just absent. The strip shrinks to whatever survived
+-- and rotation stops doing anything, with nothing on screen to say why.
+-- Detection lives in reconcile (checkFilterHealth, run after a screen change);
+-- this is the cure, kept manual because it blocks for ~3s.
+M.rebuildFilter = log.verb("rebuildFilter", function()
+   R.rebuildFilter()
+end)
+
 --------------------------------------------------------------- membership
 
 -- hyper-a: add the focused window to the strip even if it isn't on the roster.
@@ -520,10 +534,30 @@ M.dump = log.verb("dump", function()
             okf and string.format("%4d,%4d %4dx%4d", fr.x, fr.y, fr.w, fr.h) or "(no frame)"))
       end
    end
+   -- Name them. A bare count sends you back to the console to work out WHICH
+   -- window is out of the rotation, which is the only question you actually
+   -- have when something is not rotating.
+   local mem = R.members()
    local nf = 0
-   for _ in pairs(R.floatingIds()) do nf = nf + 1 end
-   print(string.format("\nfloating windows: %d", nf))
-   print("roster: " .. table.concat(R.members():describe(), ", "))
+   print("\nfloating windows (never moved, never rotated):")
+   for id in pairs(R.floatingIds()) do
+      nf = nf + 1
+      local m = R.meta()[id]
+      print(string.format("  id=%-7s %-20s %s", tostring(id), tostring(m and m.app or "?"),
+         mem.excluded[id] and "[excluded: hyper-u puts it back]" or ""))
+   end
+   if nf == 0 then print("  (none)") end
+
+   -- Filter health. When hs.window.filter loses an app, its windows are not
+   -- floating and not excluded -- they are simply absent, and nothing else in
+   -- this dump would show it.
+   local missing = R.checkFilterHealth()
+   print(string.format("\ninventory: filter sees %d window(s)", #R.state.wf:getWindows()))
+   if #missing > 0 then
+      print("  ** FILTER LOST: " .. table.concat(missing, ", ") ..
+            " -- shyper-w rebuilds the inventory")
+   end
+   print("roster: " .. table.concat(mem:describe(), ", "))
    print("\nlatency (budget " .. log.budgetMs .. "ms):")
    print(log.report())
    print("====================\n")

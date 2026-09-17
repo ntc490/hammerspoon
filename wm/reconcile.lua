@@ -452,6 +452,103 @@ end
 
 ------------------------------------------------------------------ lifecycle
 
+-- Constructing the filter costs ~3.15s and freezes the main thread, so it never
+-- runs on the load path -- and, for the same reason, a rebuild is something you
+-- ask for rather than something that happens to you.
+local function buildFilter(cfg, onReady)
+   local t0 = hs.timer.absoluteTime()
+
+   -- A replaced filter must let go of its subscriptions, or the old one keeps
+   -- delivering events into onEvent alongside the new one.
+   if S.wf then pcall(function() S.wf:unsubscribeAll() end) end
+
+   -- setDefaultFilter{} and NOT {visible=true}: stashed windows are
+   -- minimized, and a visible-only filter drops them, losing the rotation.
+   S.wf = hs.window.filter.new(false):setDefaultFilter({})
+   for name in pairs(cfg.ignoreApps) do S.wf:rejectApp(name) end
+
+   -- Subscribing is what turns on the incremental cache. Without it every
+   -- getWindows() re-scans and costs 3100ms.
+   -- Deliberately narrow. Every subscribed event type costs main-thread work
+   -- inside the filter when it fires, and our own minimize/unminimize
+   -- generate bursts of them. windowVisible/windowNotVisible are redundant
+   -- with windowMinimized/windowUnminimized for our purposes and double the
+   -- per-rotation event load.
+   S.wf:subscribe({
+      hs.window.filter.windowCreated,
+      hs.window.filter.windowDestroyed,
+      hs.window.filter.windowMinimized,
+      hs.window.filter.windowUnminimized,
+      hs.window.filter.windowFocused,
+   }, onEvent)
+
+   S.ready = true
+   local ms = (hs.timer.absoluteTime() - t0) / 1e6
+   log.i(string.format("window inventory ready in %.0fms", ms))
+   if onReady then onReady(ms) end
+end
+
+-- hs.window.filter loses an app silently. It fails to attach the per-app
+-- watcher -- the console shows "Unable to fetch NSRunningApplication for pid N"
+-- and "wfilter: <app> (0) is STILL not registered" -- and that app's windows
+-- never enter the inventory again. Because the manager only ever looks at the
+-- filter, such a window is not floating and not excluded: it does not exist.
+-- The strip quietly shrinks to whatever survived, rotation becomes a no-op on a
+-- one-entry strip, and the only cure is a reload you have to think to do.
+--
+-- Observed 2026-09-16/17 for Firefox, kitty and Teams in turn, each time
+-- shortly after a burst of screen layout changes -- i.e. dock/undock.
+--
+-- Checked against the ROSTER only: that is a handful of bundle IDs, where
+-- hs.window.allWindows() is a ~28ms full scan we would rather not run on a
+-- timer. Returns a list of app names the filter cannot see.
+function M.checkFilterHealth()
+   if not S.ready or not S.wf then return {} end
+
+   local live = {}
+   for _, w in ipairs(S.wf:getWindows()) do
+      local id = w:id()
+      if id then live[id] = true end
+   end
+
+   local missing = {}
+   for bundleID in pairs(S.cfg.rosterSet or {}) do
+      local app = hs.application.get(bundleID)
+      if app then
+         local okw, wins = pcall(function() return app:allWindows() end)
+         if okw and wins then
+            for _, w in ipairs(wins) do
+               local id = w:id()
+               local oks, std = pcall(function() return w:isStandard() end)
+               if id and oks and std and not live[id] then
+                  missing[#missing + 1] = app:name() or bundleID
+                  break -- one report per app is enough
+               end
+            end
+         end
+      end
+   end
+   return missing
+end
+
+-- Rebuilds the inventory without a full config reload. Deliberately manual
+-- (shyper-w): it blocks Hammerspoon for ~3s, which is not something to inflict
+-- on you automatically in the middle of typing.
+function M.rebuildFilter()
+   if not S.cfg then return false end
+   S.ready = false
+   alert("wm: rebuilding inventory...")
+   -- Off this call so the alert actually paints before the freeze. Retained,
+   -- because an unreferenced hs.timer is collected before it fires.
+   S.rebuildTimer = hs.timer.doAfter(0.05, function()
+      buildFilter(S.cfg, function(ms)
+         alert(string.format("wm: inventory rebuilt (%.0fms)", ms))
+         if S.enabled then scheduleReconcile("rebuildFilter") end
+      end)
+   end)
+   return true
+end
+
 function M.start(cfg, onReady)
    S.cfg = cfg
    S.members = Membership.new(cfg)
@@ -470,38 +567,26 @@ function M.start(cfg, onReady)
    -- The timer MUST be retained: an unreferenced hs.timer is garbage collected
    -- before it fires, and the inventory silently never gets built.
    S.startTimer = hs.timer.doAfter(0.5, function()
-      local t0 = hs.timer.absoluteTime()
-
-      -- setDefaultFilter{} and NOT {visible=true}: stashed windows are
-      -- minimized, and a visible-only filter drops them, losing the rotation.
-      S.wf = hs.window.filter.new(false):setDefaultFilter({})
-      for name in pairs(cfg.ignoreApps) do S.wf:rejectApp(name) end
-
-      -- Subscribing is what turns on the incremental cache. Without it every
-      -- getWindows() re-scans and costs 3100ms.
-      -- Deliberately narrow. Every subscribed event type costs main-thread work
-      -- inside the filter when it fires, and our own minimize/unminimize
-      -- generate bursts of them. windowVisible/windowNotVisible are redundant
-      -- with windowMinimized/windowUnminimized for our purposes and double the
-      -- per-rotation event load.
-      S.wf:subscribe({
-         hs.window.filter.windowCreated,
-         hs.window.filter.windowDestroyed,
-         hs.window.filter.windowMinimized,
-         hs.window.filter.windowUnminimized,
-         hs.window.filter.windowFocused,
-      }, onEvent)
-
-      S.ready = true
-      local ms = (hs.timer.absoluteTime() - t0) / 1e6
-      log.i(string.format("window inventory ready in %.0fms", ms))
-      if onReady then onReady(ms) end
+      buildFilter(cfg, onReady)
    end)
 
    S.screenWatcher = hs.screen.watcher.newWithActiveScreen(function()
       log.i("screen layout changed")
       S.strips = {}
       scheduleReconcile("screenChange")
+
+      -- Dock/undock is when the filter loses apps. Check once the layout has
+      -- settled -- a burst of screen events fires several of these, and only
+      -- the last one should do the work.
+      if S.healthTimer then S.healthTimer:stop() end
+      S.healthTimer = hs.timer.doAfter(3.0, function()
+         local missing = M.checkFilterHealth()
+         if #missing > 0 then
+            local names = table.concat(missing, ", ")
+            log.w("window filter lost " .. names .. " -- shyper-w rebuilds it")
+            alert("wm: lost " .. names .. " - shyper-w to rebuild")
+         end
+      end)
    end)
    S.screenWatcher:start()
 end

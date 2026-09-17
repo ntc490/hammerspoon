@@ -140,6 +140,7 @@ bind(shyper, "X",     function() wm.clearStrip() end)      -- start membership o
 bind(hyper,  "U",     function() wm.toggleFloat() end)     -- Unmanage / park it
 bind(hyper,  "tab",   function() wm.chooser() end)
 bind(hyper,  "D",     function() wm.dump() end)
+bind(shyper, "W",     function() wm.rebuildFilter() end) -- filter lost an app
 
 -- app jumps: unchanged from the original config, so muscle memory survives
 bind(hyper, "I", function() wm.focusApp(APPS.terminal) end)

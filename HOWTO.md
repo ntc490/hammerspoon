@@ -96,11 +96,34 @@ stick, which is also what you want for the Teams corner.
 
 ## When it misbehaves
 
-- `hyper-d` — dumps strip, frames, membership and per-verb latency to the
-  Hammerspoon console. Start here.
+- `hyper-d` — dumps strip, frames, membership, which windows are floating and
+  why, filter health, and per-verb latency. Start here.
+- `shyper-w` — **rebuild the window inventory.** See below.
 - `hyper-0` then `hyper-1` — rebuilds the stage from live state.
 - `shyper-r` — reload.
 - Console warns `verb X took Nms (budget 50ms)` and names any slow app.
+
+### "Nothing rotates and one app won't minimize"
+
+`hs.window.filter` loses an app sometimes — reliably around dock/undock. Its
+per-app watcher fails to attach and that app's windows drop out of the inventory
+entirely: not floating, not excluded, **absent**. The strip shrinks to whatever
+survived, and rotating a one-window strip does nothing.
+
+The console shows it as:
+
+```
+ERROR:   LuaSkin: Unable to fetch NSRunningApplication for pid: 45714
+Warning: wfilter: Firefox (0) is STILL not registered
+```
+
+After a screen change the manager checks for this and alerts
+`wm: lost Firefox - shyper-w to rebuild`. `shyper-w` rebuilds the inventory
+(~3s freeze, no config reload). `hyper-d` reports it too, as
+`** FILTER LOST: <app>`.
+
+It is a manual key on purpose: the rebuild blocks Hammerspoon for about three
+seconds, which is not something to inflict on you mid-keystroke.
 
 ## Config
 

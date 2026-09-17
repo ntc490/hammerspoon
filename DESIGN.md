@@ -741,6 +741,52 @@ Two structural bugs surfaced on the way:
   a window that briefly dropped out of the filter during a hide or minimize lost
   its exclusion permanently. Pruning now requires several consecutive misses.
 
+### The window filter loses apps, and nothing noticed
+
+Reported as "nothing rotates and Firefox won't minimize". The dump explained it
+immediately once it named names:
+
+```
+screen 56A96CFC  3840x2135  viewRatio=0.66 cols=1
+   1 kitty    STAGE
+```
+
+One entry. Rotation on a one-window strip is a no-op, so every motion key looked
+dead, while mode toggling — which does not consult the inventory — kept working.
+
+Firefox was neither floating nor excluded. It was **invisible**:
+
+| source | count |
+|---|---|
+| `hs.window.allWindows()` | 8 — including Firefox id=63482, `isStandard=true` |
+| `S.wf:getWindows()` | 7 — no Firefox |
+
+The console had the cause, twice: `LuaSkin: Unable to fetch
+NSRunningApplication for pid: 45714` (Firefox's pid) and `wfilter: Firefox (0)
+is STILL not registered`. `hs.window.filter` had failed to attach its per-app
+watcher. The same warning had fired for kitty and Teams on other days, each time
+shortly after a burst of `screen layout changed` — dock/undock.
+
+Because the manager only ever consults the filter, a window it cannot see does
+not exist: never classified, never adopted, never stashed. There is no state to
+inspect, which is exactly why this was hard to see — every internal structure
+was perfectly consistent with a strip that genuinely had one window in it.
+
+Three changes:
+
+- **`checkFilterHealth()`** compares the filter's inventory against each roster
+  app's own `allWindows()`. Roster-only and screen-change-triggered, because
+  `hs.window.allWindows()` is a ~28ms full scan and this is not worth a timer.
+- **`shyper-w` rebuilds the inventory** without a config reload. Manual on
+  purpose: it blocks for ~3s, which is not something to inflict mid-keystroke.
+  An alert names the lost app when detection fires.
+- **`hyper-d` now names the floating windows** and prints filter health. A bare
+  "floating windows: 3" sent the investigation back to the console for the one
+  question anyone actually has, which is *which* window.
+
+Verified by simulating the failure with `wf:rejectApp("Firefox")`: health goes
+`{}` -> `{"Firefox"}` -> `{}` across a rebuild.
+
 ### A testing trap worth recording
 
 `hs.timer.usleep` **blocks Hammerspoon's main thread**, so a test that sleeps
